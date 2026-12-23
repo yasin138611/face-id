@@ -10,8 +10,10 @@ import {
   ScanFace,
   Upload,
   AlertCircle,
+  ExternalLink,
 } from 'lucide-react';
 import type { LiveSourceMode, SamplePortraitAsset } from '../types/face';
+import type { CameraErrorInfo } from '../utils/camera';
 import { SAMPLE_PORTRAITS } from '../utils/sampleAssets';
 
 interface LiveStageProps {
@@ -26,7 +28,7 @@ interface LiveStageProps {
   // Camera state
   cameraActive: boolean;
   cameraPaused: boolean;
-  cameraError: string | null;
+  cameraError: CameraErrorInfo | null;
   cameraDevices: MediaDeviceInfo[];
   selectedDeviceId: string;
   mirrorCamera: boolean;
@@ -83,6 +85,7 @@ export function LiveStage({
   matchedCount,
 }: LiveStageProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const captureInputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
@@ -350,9 +353,14 @@ export function LiveStage({
                 <h2 className="text-[16px] sm:text-[17px] font-semibold text-white mb-2">
                   دسترسی به وبکم برقرار نشد
                 </h2>
-                <p className="text-[13px] text-slate-300 max-w-md leading-relaxed mb-5 sm:mb-6">
-                  {cameraError}
+                <p className="text-[13px] text-slate-200 max-w-md leading-relaxed mb-2">
+                  {cameraError.message}
                 </p>
+                {cameraError.hint && (
+                  <p className="text-[12px] text-slate-400 max-w-md leading-relaxed mb-5 sm:mb-6">
+                    {cameraError.hint}
+                  </p>
+                )}
               </>
             ) : (
               <>
@@ -366,15 +374,59 @@ export function LiveStage({
               </>
             )}
 
+            <input
+              ref={captureInputRef}
+              type="file"
+              accept="image/*"
+              capture="user"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  onChangeSourceMode('image');
+                  onSelectImageFile(file);
+                }
+                e.target.value = '';
+              }}
+            />
+
             <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+              {cameraError?.code === 'iframe-blocked' && (
+                <a
+                  href={typeof window !== 'undefined' ? window.location.href : '#'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-[13px] sm:text-[14px] font-semibold transition-colors min-h-[44px] whitespace-nowrap"
+                >
+                  <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                  <span>باز کردن در تب جدید</span>
+                </a>
+              )}
+
               <button
                 type="button"
                 onClick={onStartCamera}
-                className="inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-[13px] sm:text-[14px] font-semibold transition-colors min-h-[44px] whitespace-nowrap"
+                className={`inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-lg text-white text-[13px] sm:text-[14px] font-semibold transition-colors min-h-[44px] whitespace-nowrap ${
+                  cameraError?.code === 'iframe-blocked'
+                    ? 'border border-white/20 bg-white/5 hover:bg-white/10 font-medium'
+                    : 'bg-[#0F766E] hover:bg-[#0D655E]'
+                }`}
               >
                 <Camera className="w-4 h-4" aria-hidden="true" />
-                <span>فعال‌سازی وبکم</span>
+                <span>{cameraError ? 'تلاش مجدد' : 'فعال‌سازی وبکم'}</span>
               </button>
+
+              {cameraError && (
+                <button
+                  type="button"
+                  onClick={() => captureInputRef.current?.click()}
+                  className="inline-flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-lg border border-white/20 bg-white/5 hover:bg-white/10 text-white text-[13px] sm:text-[14px] font-medium transition-colors min-h-[44px] whitespace-nowrap"
+                >
+                  <Camera className="w-4 h-4" aria-hidden="true" />
+                  <span>گرفتن عکس با دوربین</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => onChangeSourceMode('image')}

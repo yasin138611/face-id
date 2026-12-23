@@ -44,6 +44,7 @@ import {
   savePeople,
   saveSettings,
 } from './utils/storage';
+import { requestCameraStream, type CameraErrorInfo } from './utils/camera';
 
 const WEBCAM_DETECT_INTERVAL_MS = 220;
 
@@ -65,7 +66,7 @@ export default function App() {
   // Webcam state
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraPaused, setCameraPaused] = useState(false);
-  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraError, setCameraError] = useState<CameraErrorInfo | null>(null);
   const [cameraDevices, setCameraDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
 
@@ -371,56 +372,55 @@ export default function App() {
       setCameraError(null);
       setSourceMode('webcam');
 
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setCameraError(
-          'مرورگر شما یا محیط فعلی از دسترسی به وبکم پشتیبانی نمی‌کند. می‌توانید از بخش «بررسی تصویر» استفاده کنید.',
-        );
+      try {
+        await ensureFaceModels(settingsRef.current.detector === 'ssd');
+      } catch {
+        setCameraError({
+          code: 'busy-or-error',
+          message: 'مدل‌های تشخیص چهره هنوز آماده نیستند.',
+          hint: 'چند لحظه صبر کنید یا صفحه را تازه‌سازی نمایید.',
+        });
+        return;
+      }
+
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+
+      const targetDeviceId = deviceIdOverride ?? selectedDeviceId;
+      const result = await requestCameraStream({
+        deviceId: targetDeviceId || undefined,
+        idealWidth: 1280,
+        idealHeight: 720,
+      });
+
+      if (!result.ok) {
+        setCameraError(result.error);
+        setCameraActive(false);
         return;
       }
 
       try {
-        await ensureFaceModels(settingsRef.current.detector === 'ssd');
-        if (streamRef.current) {
-          streamRef.current.getTracks().forEach((t) => t.stop());
-        }
-
-        const targetDeviceId = deviceIdOverride ?? selectedDeviceId;
-        const constraints: MediaStreamConstraints = {
-          video: targetDeviceId
-            ? { deviceId: { exact: targetDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
-            : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: false,
-        };
-
-        const stream = await navigator.mediaDevices.getUserMedia(constraints);
-        streamRef.current = stream;
-
+        streamRef.current = result.stream;
         if (videoRef.current) {
-          videoRef.current.srcObject = stream;
+          videoRef.current.srcObject = result.stream;
           await videoRef.current.play();
         }
-
         setCameraActive(true);
         setCameraPaused(false);
         await refreshCameraDevices();
 
         if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
         rafRef.current = requestAnimationFrame(runDetectionLoop);
-      } catch (err) {
-        const name = err instanceof Error ? err.name : '';
-        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-          setCameraError(
-            'اجازه دسترسی به دوربین داده نشد. مجوز دوربین را در مرورگر فعال کنید یا از بخش «بررسی تصویر» کمک بگیرید.',
-          );
-        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-          setCameraError(
-            'هیچ وبکمی روی این دستگاه پیدا نشد. می‌توانید با انتخاب یک عکس یا تصاویر نمونه در بخش «بررسی تصویر» برنامه را امتحان کنید.',
-          );
-        } else {
-          setCameraError(
-            'راه‌اندازی وبکم با خطا مواجه شد. مطمئن شوید برنامه دیگری از دوربین استفاده نمی‌کند یا از بخش «بررسی تصویر» استفاده کنید.',
-          );
-        }
+      } catch {
+        result.stream.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        setCameraError({
+          code: 'busy-or-error',
+          message: 'پخش تصویر وبکم انجام نشد.',
+          hint: 'دوباره روی «فعال‌سازی وبکم» بزنید یا برنامه را در تب جدید مرورگر باز کنید.',
+        });
         setCameraActive(false);
       }
     },

@@ -12,6 +12,7 @@ import {
 import type { FaceSample, PersonRecord } from '../types/face';
 import { detectAndRecognizeFaces, ensureFaceModels, loadImageElement } from '../services/faceEngine';
 import { cryptoId, validatePersonForm } from '../utils/faceMath';
+import { requestCameraStream, type CameraErrorInfo } from '../utils/camera';
 
 interface EnrollModalProps {
   open: boolean;
@@ -46,7 +47,7 @@ export function EnrollModal({
   const [processing, setProcessing] = useState(false);
 
   const [camActive, setCamActive] = useState(false);
-  const [camError, setCamError] = useState<string | null>(null);
+  const [camError, setCamError] = useState<CameraErrorInfo | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -107,26 +108,38 @@ export function EnrollModal({
   const startMiniCamera = async () => {
     setCamError(null);
     setFeedback(null);
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCamError('مرورگر شما از دسترسی به وبکم پشتیبانی نمی‌کند.');
-      return;
-    }
     try {
       await ensureFaceModels(false);
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
+    } catch {
+      setCamError({
+        code: 'busy-or-error',
+        message: 'مدل‌های تشخیص چهره هنوز آماده نیستند.',
+        hint: 'چند لحظه صبر کنید و دوباره امتحان نمایید.',
       });
-      streamRef.current = stream;
+      return;
+    }
+
+    const result = await requestCameraStream({ idealWidth: 640, idealHeight: 480 });
+    if (!result.ok) {
+      setCamError(result.error);
+      return;
+    }
+
+    try {
+      streamRef.current = result.stream;
       if (videoRef.current) {
-        videoRef.current.srcObject = stream;
+        videoRef.current.srcObject = result.stream;
         await videoRef.current.play();
       }
       setCamActive(true);
     } catch {
-      setCamError(
-        'دسترسی به وبکم امکان‌پذیر نیست. مجوز دوربین را بررسی کنید یا از بخش بارگذاری تصویر استفاده نمایید.',
-      );
+      result.stream.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      setCamError({
+        code: 'busy-or-error',
+        message: 'پخش تصویر وبکم انجام نشد.',
+        hint: 'می‌توانید از تب «بارگذاری عکس» استفاده کنید.',
+      });
     }
   };
 
@@ -413,22 +426,44 @@ export function EnrollModal({
                   {!camActive && (
                     <div className="px-5 text-center">
                       {camError ? (
-                        <p className="text-[12px] text-[#FCA5A5] mb-3 max-w-sm leading-relaxed">
-                          {camError}
-                        </p>
+                        <div className="mb-3 max-w-sm mx-auto space-y-1">
+                          <p className="text-[12px] text-[#FCA5A5] leading-relaxed">
+                            {camError.message}
+                          </p>
+                          {camError.hint && (
+                            <p className="text-[11px] text-slate-400 leading-relaxed">
+                              {camError.hint}
+                            </p>
+                          )}
+                        </div>
                       ) : (
                         <p className="text-[13px] text-slate-300 mb-3">
                           وبکم را فعال کنید تا از زاویه‌های مختلف نمونه چهره بردارید.
                         </p>
                       )}
-                      <button
-                        type="button"
-                        onClick={startMiniCamera}
-                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-[13px] font-semibold transition-colors"
-                      >
-                        <Camera className="w-4 h-4" aria-hidden="true" />
-                        <span>روشن کردن وبکم</span>
-                      </button>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={startMiniCamera}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white text-[13px] font-semibold transition-colors"
+                        >
+                          <Camera className="w-4 h-4" aria-hidden="true" />
+                          <span>{camError ? 'تلاش مجدد' : 'روشن کردن وبکم'}</span>
+                        </button>
+                        {camError && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              stopMiniCamera();
+                              setCaptureTab('upload');
+                            }}
+                            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-white/20 bg-white/5 hover:bg-white/10 text-white text-[13px] font-medium transition-colors"
+                          >
+                            <Upload className="w-4 h-4" aria-hidden="true" />
+                            <span>بارگذاری عکس</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
