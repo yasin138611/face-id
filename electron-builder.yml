@@ -1,0 +1,38 @@
+appId: com.chehrehnegar.desktop
+productName: ChehrehNegar
+directories:
+  output: release
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+  - "!electron/*.test.ts"
+asar: true
+asarUnpack:
+  - "dist/**/*"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: "${productName}-${version}-${arch}.${ext}"
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+mac:
+  category: public.app-category.utilities
+  extendInfo:
+    NSCameraUsageDescription: "چهره‌نگار برای شناسایی چهره و ثبت حضور و غیاب به دوربین نیاز دارد."
+    NSMicrophoneUsageDescription: "برای مجوزهای استاندارد مدیا در مرورگر داخلی."
+  target:
+    - dmg
+linux:
+  category: Utility
+  target:
+    - AppImage
+    - deb
