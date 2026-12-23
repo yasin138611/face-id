@@ -1,5 +1,7 @@
 {
   "name": "react-example",
+  "description": "سامانه تشخیص چهره و حضور و غیاب چهره‌نگار (محلی و دسکتاپ)",
+  "author": "ChehrehNegar",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -13,7 +15,8 @@
     "desktop": "npm run build && electron .",
     "desktop:dev": "electron .",
     "desktop:build": "npm run build && electron-builder",
-    "desktop:build:win": "npm run build && electron-builder --win",
+    "desktop:build:win": "npm run build && electron-builder --win nsis",
+    "desktop:build:win:portable": "npm run build && electron-builder --win portable",
     "desktop:build:mac": "npm run build && electron-builder --mac",
     "desktop:build:linux": "npm run build && electron-builder --linux"
   },

@@ -15,15 +15,14 @@ win:
     - target: nsis
       arch:
         - x64
-    - target: portable
-      arch:
-        - x64
-  artifactName: "${productName}-${version}-${arch}.${ext}"
 nsis:
+  artifactName: "${productName}-${version}-${arch}-setup.${ext}"
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+portable:
+  artifactName: "${productName}-${version}-${arch}-portable.${ext}"
 mac:
   category: public.app-category.utilities
   extendInfo:

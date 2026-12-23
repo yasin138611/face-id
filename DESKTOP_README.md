@@ -17,9 +17,13 @@
    یا در ویندوز فایل `run-desktop.bat` و در مک/لینوکس فایل `run-desktop.sh` را اجرا کنید.
 
 ## ساخت فایل نصبی مستقل (EXE / DMG / AppImage)
-- **ویندوز (فایل نصبی و نسخه Portable)**:
+- **ویندوز (فایل نصبی Setup)**:
   ```bash
   npm run desktop:build:win
+  ```
+- **ویندوز (نسخه قابل‌حمل Portable بدون نیاز به نصب)**:
+  ```bash
+  npm run desktop:build:win:portable
   ```
 - **مک‌او‌اس (DMG)**:
   ```bash
