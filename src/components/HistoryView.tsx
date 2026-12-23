@@ -1,17 +1,23 @@
 import { useMemo, useState } from 'react';
-import { Clock, Download, Search, Trash2, UserRound } from 'lucide-react';
+import { Clock, Download, FileSpreadsheet, Search, Trash2, UserRound } from 'lucide-react';
 import type { RecognitionLogEntry } from '../types/face';
 import { formatPersianDate, formatPersianTime } from '../utils/faceMath';
 
 interface HistoryViewProps {
   logs: RecognitionLogEntry[];
+  onExportExcel: () => void;
   onExportCsv: () => void;
   onClearLogs: () => void;
 }
 
 type LogFilter = 'all' | 'matched' | 'unknown';
 
-export function HistoryView({ logs, onExportCsv, onClearLogs }: HistoryViewProps) {
+export function HistoryView({
+  logs,
+  onExportExcel,
+  onExportCsv,
+  onClearLogs,
+}: HistoryViewProps) {
   const [filter, setFilter] = useState<LogFilter>('all');
   const [query, setQuery] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
@@ -82,7 +88,17 @@ export function HistoryView({ logs, onExportCsv, onClearLogs }: HistoryViewProps
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onExportExcel}
+            disabled={logs.length === 0}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] disabled:opacity-50 text-[12px] font-semibold text-white transition-colors whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>خروجی اکسل (.xlsx)</span>
+          </button>
+
           <button
             type="button"
             onClick={onExportCsv}
@@ -90,7 +106,7 @@ export function HistoryView({ logs, onExportCsv, onClearLogs }: HistoryViewProps
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D5D9E2] bg-white hover:bg-[#F9FAFB] disabled:opacity-50 text-[12px] font-medium text-[#374151] transition-colors whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>خروجی CSV</span>
+            <span>CSV</span>
           </button>
 
           {confirmClear ? (

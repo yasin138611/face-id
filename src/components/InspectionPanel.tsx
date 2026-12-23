@@ -125,11 +125,29 @@ export function InspectionPanel({
                         <div className="mt-2 h-1.5 w-full bg-[#ECEEF2] rounded-full overflow-hidden">
                           <div
                             className={`h-full transition-all duration-200 ${
-                              isMatched ? 'bg-[#10B981]' : 'bg-[#DC2626]'
+                              face.livenessStatus === 'checking'
+                                ? 'bg-[#F59E0B]'
+                                : isMatched
+                                  ? 'bg-[#10B981]'
+                                  : 'bg-[#DC2626]'
                             }`}
                             style={{ width: `${Math.max(4, match.confidence)}%` }}
                           />
                         </div>
+                      )}
+
+                      {/* Liveness Anti-Spoof Status */}
+                      {settings.livenessEnabled && face.livenessStatus === 'checking' && (
+                        <p className="mt-2 text-[11px] font-medium text-[#92400E]">
+                          برای تأیید زنده بودن چهره، پلک بزنید یا سر را کمی تکان دهید.
+                        </p>
+                      )}
+                      {settings.livenessEnabled && face.livenessStatus === 'verified' && (
+                        <p className="mt-2 text-[11px] font-medium text-[#047857]">
+                          {face.livenessMethod === 'blink'
+                            ? 'چهره زنده تأیید شد (تشخیص پلک)'
+                            : 'چهره زنده تأیید شد (حرکت سر)'}
+                        </p>
                       )}
 
                       {/* Direct Action */}
@@ -268,6 +286,57 @@ export function InspectionPanel({
               className="w-4 h-4 accent-[#0F766E] rounded"
             />
           </label>
+          <label className="flex items-center justify-between gap-2 text-[12px] text-[#374151] cursor-pointer">
+            <span>ثبت خودکار حضور و غیاب روزانه</span>
+            <input
+              type="checkbox"
+              checked={settings.attendanceMode}
+              onChange={(e) => onUpdateSettings({ attendanceMode: e.target.checked })}
+              className="w-4 h-4 accent-[#0F766E] rounded"
+            />
+          </label>
+          <label className="flex items-center justify-between gap-2 text-[12px] text-[#374151] cursor-pointer">
+            <span>تشخیص زنده بودن (ضد تقلب)</span>
+            <input
+              type="checkbox"
+              checked={settings.livenessEnabled}
+              onChange={(e) => onUpdateSettings({ livenessEnabled: e.target.checked })}
+              className="w-4 h-4 accent-[#0F766E] rounded"
+            />
+          </label>
+          <div className="pt-2 border-t border-[#E5E8EE] space-y-2.5">
+            <label className="flex items-center justify-between gap-2 text-[12px] text-[#374151] cursor-pointer">
+              <span>هشدار صوتی و خوش‌آمدگویی</span>
+              <input
+                type="checkbox"
+                checked={settings.alertsEnabled}
+                onChange={(e) => onUpdateSettings({ alertsEnabled: e.target.checked })}
+                className="w-4 h-4 accent-[#0F766E] rounded"
+              />
+            </label>
+            {settings.alertsEnabled && (
+              <div className="pr-3 space-y-2 border-r border-[#D5D9E2]">
+                <label className="flex items-center justify-between gap-2 text-[12px] text-[#4B5563] cursor-pointer">
+                  <span>هشدار برای فرد ناشناس</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.alertUnknown}
+                    onChange={(e) => onUpdateSettings({ alertUnknown: e.target.checked })}
+                    className="w-3.5 h-3.5 accent-[#0F766E] rounded"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2 text-[12px] text-[#4B5563] cursor-pointer">
+                  <span>خواندن نام و پیام با صدا</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.speakGreeting}
+                    onChange={(e) => onUpdateSettings({ speakGreeting: e.target.checked })}
+                    className="w-3.5 h-3.5 accent-[#0F766E] rounded"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </aside>

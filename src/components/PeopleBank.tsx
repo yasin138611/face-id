@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import {
   Download,
+  FileSpreadsheet,
   Pencil,
   Search,
   Trash2,
@@ -20,6 +21,7 @@ interface PeopleBankProps {
   onAddNew: () => void;
   onEdit: (person: PersonRecord) => void;
   onDelete: (personId: string) => void;
+  onExportExcel: () => void;
   onExportJson: () => void;
   onImportJson: (file: File) => void;
   onLoadDemoProfiles: () => void;
@@ -33,6 +35,7 @@ export function PeopleBank({
   onAddNew,
   onEdit,
   onDelete,
+  onExportExcel,
   onExportJson,
   onImportJson,
   onLoadDemoProfiles,
@@ -103,12 +106,21 @@ export function PeopleBank({
           </button>
           <button
             type="button"
+            onClick={onExportExcel}
+            disabled={people.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0F766E] hover:bg-[#0D655E] disabled:opacity-50 text-[12px] font-semibold text-white transition-colors whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>خروجی اکسل</span>
+          </button>
+          <button
+            type="button"
             onClick={onExportJson}
             disabled={people.length === 0}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D5D9E2] bg-white hover:bg-[#F9FAFB] disabled:opacity-50 text-[12px] font-medium text-[#374151] transition-colors whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>پشتیبان‌گیری JSON</span>
+            <span>پشتیبان JSON</span>
           </button>
         </div>
       </div>
@@ -212,6 +224,12 @@ export function PeopleBank({
                       {person.role && (
                         <>
                           <span>{person.role}</span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
+                      {person.isVip && (
+                        <>
+                          <span className="text-[#0F766E] font-medium">ویژه</span>
                           <span aria-hidden="true">·</span>
                         </>
                       )}

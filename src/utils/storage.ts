@@ -1,13 +1,20 @@
-import type { AppSettings, PersonRecord, RecognitionLogEntry } from '../types/face';
+import type {
+  AppSettings,
+  AttendanceRecord,
+  PersonRecord,
+  RecognitionLogEntry,
+} from '../types/face';
 import { DEFAULT_MATCH_THRESHOLD } from './faceMath';
 
 const KEYS = {
   people: 'chehrehnegar:people:v1',
   logs: 'chehrehnegar:logs:v1',
+  attendance: 'chehrehnegar:attendance:v1',
   settings: 'chehrehnegar:settings:v1',
 } as const;
 
-export const MAX_STORED_LOGS = 150;
+export const MAX_STORED_LOGS = 180;
+export const MAX_STORED_ATTENDANCE = 2000;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   threshold: DEFAULT_MATCH_THRESHOLD,
@@ -15,6 +22,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showLandmarks: true,
   mirrorCamera: true,
   autoLog: true,
+  attendanceMode: true,
+  livenessEnabled: false,
+  alertsEnabled: false,
+  alertUnknown: true,
+  speakGreeting: false,
 };
 
 export function loadPeople(): PersonRecord[] {
@@ -55,13 +67,34 @@ export function saveLogs(logs: RecognitionLogEntry[]): void {
   try {
     localStorage.setItem(KEYS.logs, JSON.stringify(logs.slice(0, MAX_STORED_LOGS)));
   } catch {
-    // Trim aggressively if quota is tight
     try {
       const compact = logs.slice(0, 40).map((entry) => ({ ...entry, thumbnail: '' }));
       localStorage.setItem(KEYS.logs, JSON.stringify(compact));
     } catch {
       // Ignore silent storage failures for non-critical history
     }
+  }
+}
+
+export function loadAttendance(): AttendanceRecord[] {
+  try {
+    const raw = localStorage.getItem(KEYS.attendance);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveAttendance(records: AttendanceRecord[]): void {
+  try {
+    localStorage.setItem(
+      KEYS.attendance,
+      JSON.stringify(records.slice(0, MAX_STORED_ATTENDANCE)),
+    );
+  } catch {
+    // Ignore silent storage failures
   }
 }
 
@@ -76,9 +109,35 @@ export function loadSettings(): AppSettings {
           ? parsed.threshold
           : DEFAULT_SETTINGS.threshold,
       detector: parsed.detector === 'ssd' ? 'ssd' : 'tiny',
-      showLandmarks: typeof parsed.showLandmarks === 'boolean' ? parsed.showLandmarks : true,
-      mirrorCamera: typeof parsed.mirrorCamera === 'boolean' ? parsed.mirrorCamera : true,
-      autoLog: typeof parsed.autoLog === 'boolean' ? parsed.autoLog : true,
+      showLandmarks:
+        typeof parsed.showLandmarks === 'boolean'
+          ? parsed.showLandmarks
+          : DEFAULT_SETTINGS.showLandmarks,
+      mirrorCamera:
+        typeof parsed.mirrorCamera === 'boolean'
+          ? parsed.mirrorCamera
+          : DEFAULT_SETTINGS.mirrorCamera,
+      autoLog: typeof parsed.autoLog === 'boolean' ? parsed.autoLog : DEFAULT_SETTINGS.autoLog,
+      attendanceMode:
+        typeof parsed.attendanceMode === 'boolean'
+          ? parsed.attendanceMode
+          : DEFAULT_SETTINGS.attendanceMode,
+      livenessEnabled:
+        typeof parsed.livenessEnabled === 'boolean'
+          ? parsed.livenessEnabled
+          : DEFAULT_SETTINGS.livenessEnabled,
+      alertsEnabled:
+        typeof parsed.alertsEnabled === 'boolean'
+          ? parsed.alertsEnabled
+          : DEFAULT_SETTINGS.alertsEnabled,
+      alertUnknown:
+        typeof parsed.alertUnknown === 'boolean'
+          ? parsed.alertUnknown
+          : DEFAULT_SETTINGS.alertUnknown,
+      speakGreeting:
+        typeof parsed.speakGreeting === 'boolean'
+          ? parsed.speakGreeting
+          : DEFAULT_SETTINGS.speakGreeting,
     };
   } catch {
     return DEFAULT_SETTINGS;

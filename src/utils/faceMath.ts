@@ -319,6 +319,7 @@ export function parseImportedDatabase(rawJson: string): {
         name: item.name.trim(),
         role: typeof item.role === 'string' ? item.role.trim() : '',
         notes: typeof item.notes === 'string' ? item.notes.trim() : '',
+        isVip: typeof item.isVip === 'boolean' ? item.isVip : undefined,
         samples: validSamples.map((s) => ({
           id: s.id,
           descriptor: s.descriptor,

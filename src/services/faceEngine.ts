@@ -186,15 +186,41 @@ export function drawDetectionsOverlay(
   for (const det of detections) {
     const projected = projectFaceBox(det.box, rect, options.mirror);
     const isMatched = det.match.matched;
-    const strokeColor = isMatched ? '#10B981' : '#EF4444';
-    const subtleFill = isMatched ? 'rgba(16, 185, 129, 0.08)' : 'rgba(239, 68, 68, 0.08)';
-    const badgeBg = isMatched ? '#065F46' : '#991B1B';
+    const isCheckingLiveness = det.livenessStatus === 'checking';
+    const isVerifiedLiveness = det.livenessStatus === 'verified';
+
+    const strokeColor = isCheckingLiveness
+      ? '#F59E0B'
+      : isMatched
+        ? '#10B981'
+        : '#EF4444';
+    const subtleFill = isCheckingLiveness
+      ? 'rgba(245, 158, 11, 0.08)'
+      : isMatched
+        ? 'rgba(16, 185, 129, 0.08)'
+        : 'rgba(239, 68, 68, 0.08)';
+    const outlineStroke = isCheckingLiveness
+      ? 'rgba(245, 158, 11, 0.45)'
+      : isMatched
+        ? 'rgba(16, 185, 129, 0.4)'
+        : 'rgba(239, 68, 68, 0.4)';
+    const badgeBg = isCheckingLiveness ? '#92400E' : isMatched ? '#065F46' : '#991B1B';
+    const landmarkColor = isCheckingLiveness
+      ? 'rgba(253, 230, 138, 0.85)'
+      : isMatched
+        ? 'rgba(167, 243, 208, 0.85)'
+        : 'rgba(254, 202, 202, 0.85)';
+    const tagBorder = isCheckingLiveness
+      ? 'rgba(253, 230, 138, 0.55)'
+      : isMatched
+        ? 'rgba(167, 243, 208, 0.5)'
+        : 'rgba(254, 202, 202, 0.5)';
 
     // Subtle full bounding outline
     ctx.fillStyle = subtleFill;
     ctx.fillRect(projected.x, projected.y, projected.width, projected.height);
 
-    ctx.strokeStyle = isMatched ? 'rgba(16, 185, 129, 0.4)' : 'rgba(239, 68, 68, 0.4)';
+    ctx.strokeStyle = outlineStroke;
     ctx.lineWidth = 1;
     ctx.strokeRect(projected.x, projected.y, projected.width, projected.height);
 
@@ -226,7 +252,7 @@ export function drawDetectionsOverlay(
 
     // Optional 68-point facial landmark overlay
     if (options.showLandmarks && det.landmarks.length > 0) {
-      ctx.fillStyle = isMatched ? 'rgba(167, 243, 208, 0.85)' : 'rgba(254, 202, 202, 0.85)';
+      ctx.fillStyle = landmarkColor;
       for (const pt of det.landmarks) {
         const px = options.mirror
           ? rect.offsetX + (rect.drawWidth - pt.x * rect.scaleX)
@@ -240,7 +266,9 @@ export function drawDetectionsOverlay(
 
     // Label tag (anchored above box or inside top edge if close to ceiling)
     const confidenceText = isMatched ? ` · ${det.match.confidence}%` : '';
-    const labelText = `${det.match.personName}${confidenceText}`;
+    const labelText = isCheckingLiveness
+      ? 'لطفاً پلک بزنید یا سر را تکان دهید'
+      : `${isVerifiedLiveness ? '✓ ' : ''}${det.match.personName}${confidenceText}`;
     ctx.font = '600 13px "Vazirmatn", system-ui, sans-serif';
     ctx.textBaseline = 'middle';
     const textMetrics = ctx.measureText(labelText);
@@ -271,7 +299,7 @@ export function drawDetectionsOverlay(
     ctx.fill();
     ctx.restore();
 
-    ctx.strokeStyle = isMatched ? 'rgba(167, 243, 208, 0.5)' : 'rgba(254, 202, 202, 0.5)';
+    ctx.strokeStyle = tagBorder;
     ctx.lineWidth = 1;
     ctx.stroke();
 

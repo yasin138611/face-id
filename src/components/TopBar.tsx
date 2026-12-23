@@ -7,10 +7,12 @@ interface TopBarProps {
   onOpenEnroll: () => void;
   peopleCount: number;
   logsCount: number;
+  attendanceTodayCount: number;
 }
 
 const NAV_ITEMS: { id: AppView; label: string }[] = [
   { id: 'live', label: 'پایش زنده' },
+  { id: 'attendance', label: 'حضور و غیاب' },
   { id: 'people', label: 'افراد ثبت‌شده' },
   { id: 'history', label: 'تاریخچه' },
 ];
@@ -21,6 +23,7 @@ export function TopBar({
   onOpenEnroll,
   peopleCount,
   logsCount,
+  attendanceTodayCount,
 }: TopBarProps) {
   return (
     <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-sm border-b border-[#E2E5EB]">
@@ -39,7 +42,13 @@ export function TopBar({
           {NAV_ITEMS.map((item) => {
             const isActive = activeView === item.id;
             const count =
-              item.id === 'people' ? peopleCount : item.id === 'history' ? logsCount : null;
+              item.id === 'attendance'
+                ? attendanceTodayCount
+                : item.id === 'people'
+                  ? peopleCount
+                  : item.id === 'history'
+                    ? logsCount
+                    : null;
             return (
               <button
                 key={item.id}
@@ -88,14 +97,20 @@ export function TopBar({
         {NAV_ITEMS.map((item) => {
           const isActive = activeView === item.id;
           const count =
-            item.id === 'people' ? peopleCount : item.id === 'history' ? logsCount : null;
+            item.id === 'attendance'
+              ? attendanceTodayCount
+              : item.id === 'people'
+                ? peopleCount
+                : item.id === 'history'
+                  ? logsCount
+                  : null;
           return (
             <button
               key={item.id}
               type="button"
               aria-current={isActive ? 'page' : undefined}
               onClick={() => onChangeView(item.id)}
-              className={`relative flex-1 py-2.5 text-[13px] font-medium whitespace-nowrap transition-colors min-h-[42px] inline-flex items-center justify-center gap-1 ${
+              className={`relative flex-1 py-2.5 px-1 text-[12px] font-medium whitespace-nowrap transition-colors min-h-[42px] inline-flex items-center justify-center gap-0.5 ${
                 isActive ? 'text-[#0F766E]' : 'text-[#4B5563]'
               }`}
             >

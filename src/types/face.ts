@@ -1,6 +1,6 @@
 export type DetectorModel = 'tiny' | 'ssd';
 
-export type AppView = 'live' | 'people' | 'history';
+export type AppView = 'live' | 'attendance' | 'people' | 'history';
 
 export type LiveSourceMode = 'webcam' | 'image';
 
@@ -20,6 +20,7 @@ export interface PersonRecord {
   name: string;
   role: string;
   notes: string;
+  isVip?: boolean;
   samples: FaceSample[];
   createdAt: string;
   updatedAt: string;
@@ -47,6 +48,8 @@ export interface FaceMatchResult {
   threshold: number;
 }
 
+export type LivenessStatus = 'disabled' | 'checking' | 'verified';
+
 export interface DetectedFaceItem {
   id: string;
   box: FaceBox;
@@ -55,6 +58,8 @@ export interface DetectedFaceItem {
   thumbnail: string;
   detectionScore: number;
   match: FaceMatchResult;
+  livenessStatus?: LivenessStatus;
+  livenessMethod?: 'blink' | 'head-turn' | null;
 }
 
 export interface RecognitionLogEntry {
@@ -70,12 +75,28 @@ export interface RecognitionLogEntry {
   thumbnail: string;
 }
 
+export interface AttendanceRecord {
+  id: string;
+  dateKey: string; // Local YYYY-MM-DD
+  personId: string;
+  personName: string;
+  personRole: string;
+  firstCheckIn: string; // ISO timestamp
+  lastCheckOut: string; // ISO timestamp
+  sightings: number;
+}
+
 export interface AppSettings {
-  threshold: number; // 0.35..0.70, default 0.50
+  threshold: number; // 0.35..0.70, default 0.52
   detector: DetectorModel;
   showLandmarks: boolean;
   mirrorCamera: boolean;
   autoLog: boolean;
+  attendanceMode: boolean;
+  livenessEnabled: boolean;
+  alertsEnabled: boolean;
+  alertUnknown: boolean;
+  speakGreeting: boolean;
 }
 
 export interface SamplePortraitAsset {

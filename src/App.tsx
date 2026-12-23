@@ -10,6 +10,7 @@ import { InspectionPanel } from './components/InspectionPanel';
 import { EnrollModal } from './components/EnrollModal';
 import { PeopleBank } from './components/PeopleBank';
 import { HistoryView } from './components/HistoryView';
+import { AttendanceView } from './components/AttendanceView';
 import {
   detectAndRecognizeFaces,
   drawDetectionsOverlay,
@@ -19,6 +20,7 @@ import {
 import type {
   AppSettings,
   AppView,
+  AttendanceRecord,
   DetectedFaceItem,
   FaceSample,
   LiveSourceMode,
@@ -36,18 +38,33 @@ import {
 } from './utils/faceMath';
 import { SAMPLE_PORTRAITS } from './utils/sampleAssets';
 import {
+  loadAttendance,
   loadLogs,
   loadPeople,
   loadSettings,
   MAX_STORED_LOGS,
+  saveAttendance,
   saveLogs,
   savePeople,
   saveSettings,
 } from './utils/storage';
 import { requestCameraStream, type CameraErrorInfo } from './utils/camera';
 import { estimateFacePoseFromLandmarks } from './utils/facePose';
+import { downloadExcelReport, downloadPeopleExcel } from './utils/excelExport';
+import {
+  downloadMonthlyAttendanceExcel,
+  getLocalDateKey,
+  upsertAttendanceSighting,
+} from './utils/attendance';
+import {
+  createInitialLivenessState,
+  updateLivenessState,
+  type LivenessTrackerState,
+} from './utils/liveness';
+import { playAlertChime, speakPersianMessage } from './utils/alerts';
 
 const WEBCAM_DETECT_INTERVAL_MS = 220;
+const ALERT_COOLDOWN_MS = 20_000;
 
 export default function App() {
   const [activeView, setActiveView] = useState<AppView>('live');
@@ -56,6 +73,7 @@ export default function App() {
   // Persistent state
   const [people, setPeople] = useState<PersonRecord[]>(() => loadPeople());
   const [logs, setLogs] = useState<RecognitionLogEntry[]>(() => loadLogs());
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>(() => loadAttendance());
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
 
   // Model loading state
@@ -90,7 +108,9 @@ export default function App() {
     kind: 'success' | 'error';
     text: string;
   } | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; kind: 'default' | 'vip' | 'unknown' } | null>(
+    null,
+  );
 
   // Refs for loop stability
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -101,9 +121,12 @@ export default function App() {
   const rafRef = useRef<number | null>(null);
   const busyDetectRef = useRef(false);
   const lastDetectTsRef = useRef(0);
+  const livenessMapRef = useRef<Map<string, LivenessTrackerState>>(new Map());
+  const lastAlertTsRef = useRef<Map<string, number>>(new Map());
 
   const peopleRef = useRef(people);
   const logsRef = useRef(logs);
+  const attendanceRef = useRef(attendance);
   const settingsRef = useRef(settings);
   const cameraPausedRef = useRef(cameraPaused);
   const activeViewRef = useRef(activeView);
@@ -116,6 +139,10 @@ export default function App() {
   useEffect(() => {
     logsRef.current = logs;
   }, [logs]);
+
+  useEffect(() => {
+    attendanceRef.current = attendance;
+  }, [attendance]);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -134,13 +161,16 @@ export default function App() {
     sourceModeRef.current = sourceMode;
   }, [sourceMode]);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-  }, []);
+  const showToast = useCallback(
+    (text: string, kind: 'default' | 'vip' | 'unknown' = 'default') => {
+      setToast({ text, kind });
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 3200);
+    const t = window.setTimeout(() => setToast(null), toast.kind === 'default' ? 3200 : 4200);
     return () => window.clearTimeout(t);
   }, [toast]);
 
@@ -156,45 +186,118 @@ export default function App() {
 
   const recordLogEntries = useCallback(
     (items: DetectedFaceItem[], source: LiveSourceMode) => {
-      if (!settingsRef.current.autoLog || items.length === 0) return;
+      if (items.length === 0) return;
+      const currentSettings = settingsRef.current;
+      const requireLiveness = source === 'webcam' && currentSettings.livenessEnabled;
+      const eligible = requireLiveness
+        ? items.filter((face) => face.livenessStatus === 'verified')
+        : items;
+
+      if (eligible.length === 0) return;
+
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
-      const additions: RecognitionLogEntry[] = [];
 
-      for (const face of items) {
-        const { match } = face;
-        if (
-          shouldLogRecognition(
-            [...additions, ...logsRef.current],
-            match.personId,
-            match.personName,
-            nowMs,
-            source === 'image' ? 1500 : 10_000,
-          )
-        ) {
-          additions.push({
-            id: cryptoId('log'),
-            timestamp: nowIso,
-            source,
-            matched: match.matched,
-            personId: match.personId,
-            personName: match.personName,
-            personRole: match.personRole,
-            confidence: match.confidence,
-            distance: match.distance,
-            thumbnail: face.thumbnail,
-          });
+      // 1) Recognition history log
+      if (currentSettings.autoLog) {
+        const additions: RecognitionLogEntry[] = [];
+        for (const face of eligible) {
+          const { match } = face;
+          if (
+            shouldLogRecognition(
+              [...additions, ...logsRef.current],
+              match.personId,
+              match.personName,
+              nowMs,
+              source === 'image' ? 1500 : 10_000,
+            )
+          ) {
+            additions.push({
+              id: cryptoId('log'),
+              timestamp: nowIso,
+              source,
+              matched: match.matched,
+              personId: match.personId,
+              personName: match.personName,
+              personRole: match.personRole,
+              confidence: match.confidence,
+              distance: match.distance,
+              thumbnail: face.thumbnail,
+            });
+          }
+        }
+
+        if (additions.length > 0) {
+          const updated = [...additions, ...logsRef.current].slice(0, MAX_STORED_LOGS);
+          logsRef.current = updated;
+          setLogs(updated);
+          saveLogs(updated);
         }
       }
 
-      if (additions.length > 0) {
-        const updated = [...additions, ...logsRef.current].slice(0, MAX_STORED_LOGS);
-        logsRef.current = updated;
-        setLogs(updated);
-        saveLogs(updated);
+      // 2) Daily attendance auto-record (first check-in & latest check-out)
+      if (currentSettings.attendanceMode) {
+        let nextAttendance = attendanceRef.current;
+        let attendanceChanged = false;
+        for (const face of eligible) {
+          const { match } = face;
+          if (match.matched && match.personId) {
+            nextAttendance = upsertAttendanceSighting(nextAttendance, {
+              personId: match.personId,
+              personName: match.personName,
+              personRole: match.personRole,
+              timestampIso: nowIso,
+            });
+            attendanceChanged = true;
+          }
+        }
+        if (attendanceChanged) {
+          attendanceRef.current = nextAttendance;
+          setAttendance(nextAttendance);
+          saveAttendance(nextAttendance);
+        }
+      }
+
+      // 3) Audio chime, optional Persian speech, and visual banner alerts
+      if (currentSettings.alertsEnabled) {
+        for (const face of eligible) {
+          const { match } = face;
+          const alertKey = match.matched && match.personId ? match.personId : 'unknown';
+          const lastTs = lastAlertTsRef.current.get(alertKey) ?? 0;
+          if (nowMs - lastTs < ALERT_COOLDOWN_MS) continue;
+
+          if (match.matched && match.personId) {
+            const matchedPerson = peopleRef.current.find((p) => p.id === match.personId);
+            const isVip = Boolean(matchedPerson?.isVip);
+            lastAlertTsRef.current.set(alertKey, nowMs);
+            playAlertChime(isVip ? 'vip' : 'welcome');
+            showToast(
+              isVip
+                ? `خوش آمدید ${match.personName} (فرد ویژه)`
+                : `خوش آمدید ${match.personName}`,
+              isVip ? 'vip' : 'default',
+            );
+            if (currentSettings.speakGreeting) {
+              speakPersianMessage(
+                isVip ? `خوش آمدید ${match.personName}، فرد ویژه` : `خوش آمدید ${match.personName}`,
+              );
+            }
+            break;
+          }
+
+          if (!match.matched && currentSettings.alertUnknown) {
+            lastAlertTsRef.current.set(alertKey, nowMs);
+            playAlertChime('unknown');
+            showToast('هشدار: چهره ناشناس در کادر دیده شد', 'unknown');
+            if (currentSettings.speakGreeting) {
+              speakPersianMessage('هشدار. چهره ناشناس شناسایی شد.');
+            }
+            break;
+          }
+        }
       }
     },
-    [],
+    [showToast],
   );
 
   // Load face recognition models from local /models directory
@@ -298,6 +401,7 @@ export default function App() {
     }
     setCameraActive(false);
     setCameraPaused(false);
+    livenessMapRef.current.clear();
     setDetections([]);
     clearCanvas();
   }, [clearCanvas]);
@@ -349,9 +453,41 @@ export default function App() {
           })
             .then((found) => {
               if (!streamRef.current || sourceModeRef.current !== 'webcam') return;
-              setDetections(found);
-              redrawCurrentOverlay(found);
-              recordLogEntries(found, 'webcam');
+              const nowMs = Date.now();
+              const checkLiveness = settingsRef.current.livenessEnabled;
+
+              const processed: DetectedFaceItem[] = checkLiveness
+                ? found.map((face) => {
+                    const key = face.match.personId ?? 'unknown';
+                    const prevState =
+                      livenessMapRef.current.get(key) ?? createInitialLivenessState(nowMs);
+                    const nextState = updateLivenessState(prevState, face.landmarks, nowMs, {
+                      mirrorX: settingsRef.current.mirrorCamera,
+                    });
+                    livenessMapRef.current.set(key, nextState);
+                    return {
+                      ...face,
+                      livenessStatus: nextState.verified ? 'verified' : 'checking',
+                      livenessMethod: nextState.method,
+                    };
+                  })
+                : found.map((face) => ({
+                    ...face,
+                    livenessStatus: 'disabled',
+                    livenessMethod: null,
+                  }));
+
+              if (checkLiveness) {
+                for (const [key, st] of livenessMapRef.current.entries()) {
+                  if (nowMs - st.lastSeenMs > 15_000) {
+                    livenessMapRef.current.delete(key);
+                  }
+                }
+              }
+
+              setDetections(processed);
+              redrawCurrentOverlay(processed);
+              recordLogEntries(processed, 'webcam');
             })
             .catch(() => {
               // Skip transient frame errors silently
@@ -523,6 +659,9 @@ export default function App() {
         if (patch.detector === 'ssd') {
           void ensureFaceModels(true);
         }
+        if (patch.livenessEnabled === false) {
+          livenessMapRef.current.clear();
+        }
         return next;
       });
       if (
@@ -573,6 +712,7 @@ export default function App() {
       name: string;
       role: string;
       notes: string;
+      isVip: boolean;
       samples: FaceSample[];
     }) => {
       const now = new Date().toISOString();
@@ -586,6 +726,7 @@ export default function App() {
                 name: payload.name,
                 role: payload.role,
                 notes: payload.notes,
+                isVip: payload.isVip,
                 samples: payload.samples,
                 updatedAt: now,
               }
@@ -597,6 +738,7 @@ export default function App() {
           name: payload.name,
           role: payload.role,
           notes: payload.notes,
+          isVip: payload.isVip,
           samples: payload.samples,
           createdAt: now,
           updatedAt: now,
@@ -753,7 +895,17 @@ export default function App() {
     [people, commitPeople],
   );
 
-  // History export & clear
+  // History & People Excel exports
+  const handleExportHistoryExcel = useCallback(() => {
+    downloadExcelReport(logs, people);
+    showToast('فایل اکسل ۳ شیته گزارش شناسایی ذخیره شد.');
+  }, [logs, people, showToast]);
+
+  const handleExportPeopleExcel = useCallback(() => {
+    downloadPeopleExcel(people);
+    showToast('فایل اکسل بانک افراد ذخیره شد.');
+  }, [people, showToast]);
+
   const handleExportCsv = useCallback(() => {
     const csv = logsToCsv(logs);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -773,6 +925,27 @@ export default function App() {
     showToast('تاریخچه شناسایی پاکسازی شد.');
   }, [showToast]);
 
+  const handleExportMonthlyAttendance = useCallback(
+    (monthKey: string) => {
+      downloadMonthlyAttendanceExcel(attendance, monthKey);
+      showToast('فایل اکسل ماهانه حضور و غیاب ذخیره شد.');
+    },
+    [attendance, showToast],
+  );
+
+  const handleClearAttendance = useCallback(() => {
+    setAttendance([]);
+    attendanceRef.current = [];
+    saveAttendance([]);
+    showToast('سوابق حضور و غیاب پاکسازی شد.');
+  }, [showToast]);
+
+  const todayKey = useMemo(() => getLocalDateKey(new Date()), []);
+  const attendanceTodayCount = useMemo(
+    () => attendance.filter((r) => r.dateKey === todayKey).length,
+    [attendance, todayKey],
+  );
+
   const matchedCount = useMemo(
     () => detections.filter((d) => d.match.matched).length,
     [detections],
@@ -789,6 +962,7 @@ export default function App() {
         onOpenEnroll={handleOpenNewEnroll}
         peopleCount={people.length}
         logsCount={logs.length}
+        attendanceTodayCount={attendanceTodayCount}
       />
 
       <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 py-6">
@@ -798,16 +972,20 @@ export default function App() {
             <h1 className="text-[22px] font-bold tracking-tight text-[#111827]">
               {activeView === 'live'
                 ? 'پایش و شناسایی چهره'
-                : activeView === 'people'
-                  ? 'بانک افراد ثبت‌شده'
-                  : 'تاریخچه شناسایی'}
+                : activeView === 'attendance'
+                  ? 'حضور و غیاب روزانه و ماهانه'
+                  : activeView === 'people'
+                    ? 'بانک افراد ثبت‌شده'
+                    : 'تاریخچه شناسایی'}
             </h1>
             <p className="text-[13px] text-[#6B7280] mt-0.5">
               {activeView === 'live'
                 ? 'چهره افراد را از طریق وبکم زنده یا تصویر با افراد ثبت‌شده مقایسه و شناسایی کنید.'
-                : activeView === 'people'
-                  ? 'پروفایل افراد و نمونه‌های چهره ذخیره‌شده در مرورگر را مدیریت یا پشتیبان‌گیری کنید.'
-                  : 'سوابق زمان‌بندی‌شده چهره‌های شناسایی‌شده و ناشناس را مرور و خروجی بگیرید.'}
+                : activeView === 'attendance'
+                  ? 'اولین ورود، آخرین خروج و مجموع مدت حضور هر فرد به‌صورت خودکار محاسبه و برای اکسل ماهانه آماده می‌شود.'
+                  : activeView === 'people'
+                    ? 'پروفایل افراد و نمونه‌های چهره ذخیره‌شده در مرورگر را مدیریت یا پشتیبان‌گیری کنید.'
+                    : 'سوابق زمان‌بندی‌شده چهره‌های شناسایی‌شده و ناشناس را مرور و خروجی بگیرید.'}
             </p>
           </div>
           {activeView === 'live' && people.length > 0 && (
@@ -871,6 +1049,16 @@ export default function App() {
           </div>
         </div>
 
+        {activeView === 'attendance' && (
+          <AttendanceView
+            records={attendance}
+            attendanceEnabled={settings.attendanceMode}
+            onToggleAttendance={(enabled) => handleUpdateSettings({ attendanceMode: enabled })}
+            onExportMonthlyExcel={handleExportMonthlyAttendance}
+            onClearAttendance={handleClearAttendance}
+          />
+        )}
+
         {activeView === 'people' && (
           <PeopleBank
             people={people}
@@ -878,6 +1066,7 @@ export default function App() {
             onAddNew={handleOpenNewEnroll}
             onEdit={handleEditPerson}
             onDelete={handleDeletePerson}
+            onExportExcel={handleExportPeopleExcel}
             onExportJson={handleExportJson}
             onImportJson={(file) => void handleImportJson(file)}
             onLoadDemoProfiles={() => void handleLoadDemoProfiles()}
@@ -889,6 +1078,7 @@ export default function App() {
         {activeView === 'history' && (
           <HistoryView
             logs={logs}
+            onExportExcel={handleExportHistoryExcel}
             onExportCsv={handleExportCsv}
             onClearLogs={handleClearLogs}
           />
@@ -912,11 +1102,17 @@ export default function App() {
 
       {toast && (
         <div
-          role="status"
+          role={toast.kind === 'unknown' ? 'alert' : 'status'}
           aria-live="polite"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg bg-[#111827] text-white text-[13px] font-medium shadow-lg whitespace-nowrap max-w-[92vw] truncate"
+          className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-white text-[13px] font-medium shadow-lg whitespace-nowrap max-w-[92vw] truncate ${
+            toast.kind === 'vip'
+              ? 'bg-[#0F766E]'
+              : toast.kind === 'unknown'
+                ? 'bg-[#991B1B]'
+                : 'bg-[#111827]'
+          }`}
         >
-          {toast}
+          {toast.text}
         </div>
       )}
     </div>

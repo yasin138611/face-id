@@ -36,6 +36,7 @@ interface EnrollModalProps {
     name: string;
     role: string;
     notes: string;
+    isVip: boolean;
     samples: FaceSample[];
   }) => { ok: boolean; error?: string };
 }
@@ -52,6 +53,7 @@ export function EnrollModal({
   const [name, setName] = useState('');
   const [role, setRole] = useState('');
   const [notes, setNotes] = useState('');
+  const [isVip, setIsVip] = useState(false);
   const [samples, setSamples] = useState<FaceSample[]>([]);
   const [captureTab, setCaptureTab] = useState<'camera' | 'upload'>('camera');
   const [showTips, setShowTips] = useState(false);
@@ -99,11 +101,13 @@ export function EnrollModal({
       setName(editingPerson.name);
       setRole(editingPerson.role);
       setNotes(editingPerson.notes);
+      setIsVip(Boolean(editingPerson.isVip));
       setSamples([...editingPerson.samples]);
     } else {
       setName('');
       setRole('');
       setNotes('');
+      setIsVip(false);
       setSamples([...initialSamples]);
     }
 
@@ -384,6 +388,7 @@ export function EnrollModal({
       name: name.trim(),
       role: role.trim(),
       notes: notes.trim(),
+      isVip,
       samples,
     });
     if (!result.ok) {
@@ -497,6 +502,23 @@ export function EnrollModal({
               className="w-full px-3.5 py-2 rounded-lg border border-[#D5D9E2] text-[14px] text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:ring-2 focus:ring-[#0F766E]/25 focus:border-[#0F766E]"
             />
           </div>
+
+          <label className="flex items-center justify-between gap-3 py-1 cursor-pointer">
+            <div>
+              <span className="block text-[13px] font-medium text-[#111827]">
+                فرد ویژه (هشدار و خوش‌آمدگویی اختصاصی)
+              </span>
+              <span className="block text-[11px] text-[#6B7280] mt-0.5">
+                هنگام فعال بودن هشدار صوتی، با زنگ سه‌نتی متمایز و پیام ویژه اعلام می‌شود.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={isVip}
+              onChange={(e) => setIsVip(e.target.checked)}
+              className="w-4 h-4 accent-[#0F766E] rounded shrink-0"
+            />
+          </label>
 
           {/* Multi-Angle Coverage Guide */}
           <div className="pt-3 border-t border-[#ECEEF2] space-y-3">
