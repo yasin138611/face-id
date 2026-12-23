@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { PersonRecord } from '../types/face';
 import { formatPersianDate } from '../utils/faceMath';
+import { ANGLE_LABEL_MAP, computeAngleCoverage } from '../utils/facePose';
 
 interface PeopleBankProps {
   people: PersonRecord[];
@@ -181,6 +182,7 @@ export function PeopleBank({
             const avatar = person.samples.find((s) => s.thumbnail)?.thumbnail;
             const isHighlighted = person.id === highlightedPersonId;
             const confirming = confirmDeleteId === person.id;
+            const coverage = computeAngleCoverage(person.samples);
 
             return (
               <div
@@ -215,6 +217,14 @@ export function PeopleBank({
                       )}
                       <span className="tabular-nums">{person.samples.length} نمونه چهره</span>
                       <span aria-hidden="true">·</span>
+                      <span
+                        className={`tabular-nums ${
+                          coverage.coveredCount >= 3 ? 'text-[#047857] font-medium' : ''
+                        }`}
+                      >
+                        {coverage.coveredCount} از {coverage.totalTargets} زاویه
+                      </span>
+                      <span aria-hidden="true">·</span>
                       <span>ثبت در {formatPersianDate(person.createdAt)}</span>
                     </div>
                     {person.notes && (
@@ -227,10 +237,11 @@ export function PeopleBank({
                 <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
                   {person.samples.length > 1 && (
                     <div className="hidden lg:flex items-center gap-1.5">
-                      {person.samples.slice(0, 4).map((sample, i) => (
+                      {person.samples.slice(0, 5).map((sample, i) => (
                         <img
                           key={sample.id}
                           src={sample.thumbnail}
+                          title={sample.angle ? ANGLE_LABEL_MAP[sample.angle] : `نمونه ${i + 1}`}
                           alt={`نمونه ${i + 1} از ${person.name}`}
                           className="w-8 h-8 rounded-md object-cover bg-[#0B0F17] border border-[#E2E5EB]"
                         />

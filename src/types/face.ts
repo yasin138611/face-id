@@ -4,12 +4,15 @@ export type AppView = 'live' | 'people' | 'history';
 
 export type LiveSourceMode = 'webcam' | 'image';
 
+export type FacePoseAngle = 'front' | 'left' | 'right' | 'up' | 'down';
+
 export interface FaceSample {
   id: string;
   descriptor: number[];
   thumbnail: string; // base64 JPEG crop of the face
   createdAt: string;
   detectionScore: number;
+  angle?: FacePoseAngle;
 }
 
 export interface PersonRecord {

@@ -45,6 +45,7 @@ import {
   saveSettings,
 } from './utils/storage';
 import { requestCameraStream, type CameraErrorInfo } from './utils/camera';
+import { estimateFacePoseFromLandmarks } from './utils/facePose';
 
 const WEBCAM_DETECT_INTERVAL_MS = 220;
 
@@ -544,6 +545,9 @@ export default function App() {
 
   const handleQuickEnroll = useCallback((face: DetectedFaceItem) => {
     setEditingPerson(null);
+    const pose = estimateFacePoseFromLandmarks(face.landmarks, {
+      mirrorX: sourceModeRef.current === 'webcam' && settingsRef.current.mirrorCamera,
+    });
     setEnrollInitialSamples([
       {
         id: cryptoId('sample'),
@@ -551,6 +555,7 @@ export default function App() {
         thumbnail: face.thumbnail,
         createdAt: new Date().toISOString(),
         detectionScore: face.detectionScore,
+        angle: pose.angle,
       },
     ]);
     setEnrollOpen(true);
@@ -649,12 +654,14 @@ export default function App() {
             threshold: 0.5,
           });
           if (found.length > 0) {
+            const pose = estimateFacePoseFromLandmarks(found[0].landmarks);
             out.push({
               id: cryptoId('sample'),
               descriptor: found[0].descriptor,
               thumbnail: found[0].thumbnail,
               createdAt: now,
               detectionScore: found[0].detectionScore,
+              angle: pose.angle,
             });
           }
         }

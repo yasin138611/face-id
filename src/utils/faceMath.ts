@@ -325,6 +325,14 @@ export function parseImportedDatabase(rawJson: string): {
           thumbnail: typeof s.thumbnail === 'string' ? s.thumbnail : '',
           createdAt: typeof s.createdAt === 'string' ? s.createdAt : now,
           detectionScore: typeof s.detectionScore === 'number' ? s.detectionScore : 0.9,
+          angle:
+            s.angle === 'front' ||
+            s.angle === 'left' ||
+            s.angle === 'right' ||
+            s.angle === 'up' ||
+            s.angle === 'down'
+              ? s.angle
+              : undefined,
         })),
         createdAt: typeof item.createdAt === 'string' ? item.createdAt : now,
         updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : now,
