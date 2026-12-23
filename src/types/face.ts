@@ -75,6 +75,14 @@ export interface RecognitionLogEntry {
   thumbnail: string;
 }
 
+export interface PresenceSession {
+  id: string;
+  checkIn: string; // ISO timestamp
+  lastSeen: string; // ISO timestamp
+  checkOut: string | null; // ISO timestamp when closed automatically after absence
+  status: 'active' | 'closed';
+}
+
 export interface AttendanceRecord {
   id: string;
   dateKey: string; // Local YYYY-MM-DD
@@ -84,7 +92,11 @@ export interface AttendanceRecord {
   firstCheckIn: string; // ISO timestamp
   lastCheckOut: string; // ISO timestamp
   sightings: number;
+  isCurrentlyPresent?: boolean;
+  sessions?: PresenceSession[];
 }
+
+export type AttendanceTriggerMode = 'punch' | 'presence';
 
 export interface AppSettings {
   threshold: number; // 0.35..0.70, default 0.52
@@ -93,6 +105,9 @@ export interface AppSettings {
   mirrorCamera: boolean;
   autoLog: boolean;
   attendanceMode: boolean;
+  attendanceTriggerMode: AttendanceTriggerMode; // 'punch' = 1st scan IN, 2nd scan OUT
+  attendancePunchCooldownSeconds: number; // Prevent accidental double-scan toggle
+  attendanceExitSeconds: number; // Used only in continuous 'presence' mode
   livenessEnabled: boolean;
   alertsEnabled: boolean;
   alertUnknown: boolean;

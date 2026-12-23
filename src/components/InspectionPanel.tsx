@@ -1,15 +1,23 @@
 import { SlidersHorizontal, UserCheck, UserPlus, UserRoundSearch } from 'lucide-react';
-import type { AppSettings, DetectedFaceItem } from '../types/face';
-import { describeThreshold } from '../utils/faceMath';
+import type { AppSettings, AttendanceRecord, DetectedFaceItem } from '../types/face';
+import { describeThreshold, formatPersianTime } from '../utils/faceMath';
+import {
+  EXIT_TIMEOUT_OPTIONS,
+  PUNCH_COOLDOWN_OPTIONS,
+  getRecordSessions,
+  isPersonCurrentlyPresent,
+} from '../utils/attendance';
 
 interface InspectionPanelProps {
   detections: DetectedFaceItem[];
   settings: AppSettings;
   peopleCount: number;
   hasActiveSource: boolean;
+  todayAttendance: AttendanceRecord[];
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onQuickEnroll: (face: DetectedFaceItem) => void;
   onInspectPerson: (personId: string) => void;
+  onManualPunch: (person: { id: string; name: string; role: string }) => void;
   onLoadDemoProfiles: () => void;
   demoLoading: boolean;
 }
@@ -19,9 +27,11 @@ export function InspectionPanel({
   settings,
   peopleCount,
   hasActiveSource,
+  todayAttendance,
   onUpdateSettings,
   onQuickEnroll,
   onInspectPerson,
+  onManualPunch,
   onLoadDemoProfiles,
   demoLoading,
 }: InspectionPanelProps) {
@@ -150,17 +160,68 @@ export function InspectionPanel({
                         </p>
                       )}
 
-                      {/* Direct Action */}
-                      <div className="mt-2.5">
-                        {isMatched && match.personId ? (
-                          <button
-                            type="button"
-                            onClick={() => onInspectPerson(match.personId!)}
-                            className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#0F766E] hover:text-[#0D655E] transition-colors"
+                      {/* Today's punch status for recognized person */}
+                      {settings.attendanceMode && isMatched && match.personId && (() => {
+                        const rec = todayAttendance.find((r) => r.personId === match.personId);
+                        if (!rec) {
+                          return (
+                            <p className="mt-2 text-[11px] text-[#6B7280]">
+                              امروز هنوز ورودی ثبت نشده است.
+                            </p>
+                          );
+                        }
+                        const present = isPersonCurrentlyPresent(rec);
+                        const sessions = getRecordSessions(rec);
+                        const last = sessions[sessions.length - 1];
+                        return (
+                          <p
+                            className={`mt-2 text-[11px] font-medium ${
+                              present ? 'text-[#047857]' : 'text-[#4B5563]'
+                            }`}
                           >
-                            <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>مشاهده پروفایل در بانک افراد</span>
-                          </button>
+                            {present
+                              ? `حاضر از ${formatPersianTime(last.checkIn)}`
+                              : `خروج ثبت‌شده در ${formatPersianTime(last.checkOut || last.lastSeen)}`}
+                          </p>
+                        );
+                      })()}
+
+                      {/* Direct Action */}
+                      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                        {isMatched && match.personId ? (
+                          <>
+                            {settings.attendanceMode && (() => {
+                              const rec = todayAttendance.find((r) => r.personId === match.personId);
+                              const present = rec ? isPersonCurrentlyPresent(rec) : false;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onManualPunch({
+                                      id: match.personId!,
+                                      name: match.personName,
+                                      role: match.personRole,
+                                    })
+                                  }
+                                  className={`inline-flex items-center px-2.5 py-1 rounded-md text-[12px] font-semibold transition-colors ${
+                                    present
+                                      ? 'bg-[#111827] hover:bg-[#374151] text-white'
+                                      : 'bg-[#0F766E] hover:bg-[#0D655E] text-white'
+                                  }`}
+                                >
+                                  {present ? 'ثبت خروج' : 'ثبت ورود'}
+                                </button>
+                              );
+                            })()}
+                            <button
+                              type="button"
+                              onClick={() => onInspectPerson(match.personId!)}
+                              className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#0F766E] hover:text-[#0D655E] transition-colors"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>مشاهده پروفایل</span>
+                            </button>
+                          </>
                         ) : (
                           <button
                             type="button"
@@ -295,6 +356,77 @@ export function InspectionPanel({
               className="w-4 h-4 accent-[#0F766E] rounded"
             />
           </label>
+          {settings.attendanceMode && (
+            <div className="pr-3 border-r border-[#D5D9E2] space-y-2 text-[12px]">
+              <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#EAECEF] rounded-md">
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ attendanceTriggerMode: 'punch' })}
+                  className={`py-1 px-1.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    settings.attendanceTriggerMode === 'punch'
+                      ? 'bg-white text-[#111827] shadow-xs'
+                      : 'text-[#4B5563]'
+                  }`}
+                >
+                  ورود / خروج با اسکن
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ attendanceTriggerMode: 'presence' })}
+                  className={`py-1 px-1.5 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    settings.attendanceTriggerMode === 'presence'
+                      ? 'bg-white text-[#111827] shadow-xs'
+                      : 'text-[#4B5563]'
+                  }`}
+                >
+                  پایش پیوسته
+                </button>
+              </div>
+              {settings.attendanceTriggerMode === 'punch' ? (
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="panel-punch-cooldown" className="text-[#4B5563]">
+                    فاصله مجاز بین دو اسکن
+                  </label>
+                  <select
+                    id="panel-punch-cooldown"
+                    value={settings.attendancePunchCooldownSeconds}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        attendancePunchCooldownSeconds: Number(e.target.value),
+                      })
+                    }
+                    className="px-2 py-1 rounded-md border border-[#D5D9E2] bg-white text-[11px] text-[#111827]"
+                  >
+                    {PUNCH_COOLDOWN_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="panel-exit-timeout" className="text-[#4B5563]">
+                    مهلت ثبت خروج
+                  </label>
+                  <select
+                    id="panel-exit-timeout"
+                    value={settings.attendanceExitSeconds}
+                    onChange={(e) =>
+                      onUpdateSettings({ attendanceExitSeconds: Number(e.target.value) })
+                    }
+                    className="px-2 py-1 rounded-md border border-[#D5D9E2] bg-white text-[11px] text-[#111827]"
+                  >
+                    {EXIT_TIMEOUT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
           <label className="flex items-center justify-between gap-2 text-[12px] text-[#374151] cursor-pointer">
             <span>تشخیص زنده بودن (ضد تقلب)</span>
             <input

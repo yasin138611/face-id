@@ -1,4 +1,4 @@
-export type AlertKind = 'welcome' | 'vip' | 'unknown';
+export type AlertKind = 'welcome' | 'vip' | 'unknown' | 'exit';
 
 let audioCtx: AudioContext | null = null;
 
@@ -58,6 +58,10 @@ export function playAlertChime(kind: AlertKind): void {
       playTone(ctx, 523.25, 0, 0.14, 'triangle', 0.08);
       playTone(ctx, 659.25, 0.1, 0.14, 'triangle', 0.08);
       playTone(ctx, 783.99, 0.2, 0.28, 'triangle', 0.08);
+    } else if (kind === 'exit') {
+      // Calm gentle descending two-note tone when a person leaves
+      playTone(ctx, 523.25, 0, 0.14, 'sine', 0.055);
+      playTone(ctx, 392.0, 0.12, 0.22, 'sine', 0.05);
     } else {
       // Subtle low double-pulse alert for unknown faces
       playTone(ctx, 311.13, 0, 0.14, 'triangle', 0.075);

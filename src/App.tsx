@@ -52,9 +52,12 @@ import { requestCameraStream, type CameraErrorInfo } from './utils/camera';
 import { estimateFacePoseFromLandmarks } from './utils/facePose';
 import { downloadExcelReport, downloadPeopleExcel } from './utils/excelExport';
 import {
+  closeExpiredSessions,
   downloadMonthlyAttendanceExcel,
+  formatDurationPersian,
   getLocalDateKey,
-  upsertAttendanceSighting,
+  recordPresenceSighting,
+  recordPunchAttendance,
 } from './utils/attendance';
 import {
   createInitialLivenessState,
@@ -174,6 +177,41 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  // Close expired sessions: in 'punch' mode only close stale previous-day shifts;
+  // in 'presence' mode also auto-exit after absence timeout.
+  useEffect(() => {
+    const runSweep = () => {
+      if (!settingsRef.current.attendanceMode) return;
+      const isPresenceMode = settingsRef.current.attendanceTriggerMode === 'presence';
+      const { records: swept, closedEvents } = closeExpiredSessions(
+        attendanceRef.current,
+        Date.now(),
+        settingsRef.current.attendanceExitSeconds * 1000,
+        { closeSameDayTimeout: isPresenceMode },
+      );
+      if (closedEvents.length === 0) return;
+
+      attendanceRef.current = swept;
+      setAttendance(swept);
+      saveAttendance(swept);
+
+      const latest = closedEvents[0];
+      showToast(
+        `خروج «${latest.personName}» ثبت شد · مدت حضور: ${formatDurationPersian(latest.durationMinutes)}`,
+      );
+      if (settingsRef.current.alertsEnabled) {
+        playAlertChime('exit');
+        if (settingsRef.current.speakGreeting) {
+          speakPersianMessage(`خروج ${latest.personName} ثبت شد.`);
+        }
+      }
+    };
+
+    runSweep();
+    const timer = window.setInterval(runSweep, 5_000);
+    return () => window.clearInterval(timer);
+  }, [showToast]);
+
   // Persist people & logs
   const commitPeople = useCallback((next: PersonRecord[]) => {
     const res = savePeople(next);
@@ -235,27 +273,84 @@ export default function App() {
         }
       }
 
-      // 2) Daily attendance auto-record (first check-in & latest check-out)
+      // 2) Daily attendance auto-record (kiosk punch toggle OR continuous presence)
       if (currentSettings.attendanceMode) {
         let nextAttendance = attendanceRef.current;
         let attendanceChanged = false;
-        for (const face of eligible) {
-          const { match } = face;
-          if (match.matched && match.personId) {
-            nextAttendance = upsertAttendanceSighting(nextAttendance, {
-              personId: match.personId,
-              personName: match.personName,
-              personRole: match.personRole,
-              timestampIso: nowIso,
-            });
-            attendanceChanged = true;
+        const notifications: { text: string; kind: 'default' | 'vip' | 'exit' }[] = [];
+
+        if (currentSettings.attendanceTriggerMode === 'punch') {
+          const cooldownMs = currentSettings.attendancePunchCooldownSeconds * 1000;
+          for (const face of eligible) {
+            const { match } = face;
+            if (match.matched && match.personId) {
+              const res = recordPunchAttendance(nextAttendance, {
+                personId: match.personId,
+                personName: match.personName,
+                personRole: match.personRole,
+                timestampIso: nowIso,
+                cooldownMs,
+              });
+              if (res.event === 'cooldown') continue;
+              nextAttendance = res.records;
+              attendanceChanged = true;
+
+              if (res.event === 'check-in') {
+                const matchedPerson = peopleRef.current.find((p) => p.id === match.personId);
+                notifications.push({
+                  text: `ورود «${match.personName}» ثبت شد`,
+                  kind: matchedPerson?.isVip ? 'vip' : 'default',
+                });
+              } else if (res.event === 'check-out') {
+                notifications.push({
+                  text: `خروج «${match.personName}» ثبت شد · مدت حضور: ${formatDurationPersian(res.durationMinutes)}`,
+                  kind: 'exit',
+                });
+              }
+            }
+          }
+        } else {
+          const exitTimeoutMs = currentSettings.attendanceExitSeconds * 1000;
+          for (const face of eligible) {
+            const { match } = face;
+            if (match.matched && match.personId) {
+              const res = recordPresenceSighting(nextAttendance, {
+                personId: match.personId,
+                personName: match.personName,
+                personRole: match.personRole,
+                timestampIso: nowIso,
+                exitTimeoutMs,
+              });
+              nextAttendance = res.records;
+              attendanceChanged = true;
+              if (res.event === 'check-in') {
+                notifications.push({ text: `ورود «${match.personName}» ثبت شد`, kind: 'default' });
+              } else if (res.event === 're-entry') {
+                notifications.push({ text: `بازگشت «${match.personName}» ثبت شد`, kind: 'default' });
+              }
+            }
           }
         }
+
+        let handledExitAlert = false;
         if (attendanceChanged) {
           attendanceRef.current = nextAttendance;
           setAttendance(nextAttendance);
           saveAttendance(nextAttendance);
+          if (notifications.length > 0 && !currentSettings.alertsEnabled) {
+            const first = notifications[0];
+            showToast(first.text, first.kind === 'vip' ? 'vip' : 'default');
+          } else if (notifications.length > 0 && notifications[0].kind === 'exit') {
+            handledExitAlert = true;
+            playAlertChime('exit');
+            showToast(notifications[0].text, 'default');
+            if (currentSettings.speakGreeting) {
+              speakPersianMessage(notifications[0].text.split('·')[0].trim());
+            }
+          }
         }
+
+        if (handledExitAlert) return;
       }
 
       // 3) Audio chime, optional Persian speech, and visual banner alerts
@@ -941,9 +1036,48 @@ export default function App() {
   }, [showToast]);
 
   const todayKey = useMemo(() => getLocalDateKey(new Date()), []);
-  const attendanceTodayCount = useMemo(
-    () => attendance.filter((r) => r.dateKey === todayKey).length,
+  const todayAttendance = useMemo(
+    () => attendance.filter((r) => r.dateKey === todayKey),
     [attendance, todayKey],
+  );
+  const attendanceTodayCount = todayAttendance.length;
+
+  const handleManualPunch = useCallback(
+    (person: { id: string; name: string; role: string }) => {
+      const nowIso = new Date().toISOString();
+      const res = recordPunchAttendance(attendanceRef.current, {
+        personId: person.id,
+        personName: person.name,
+        personRole: person.role,
+        timestampIso: nowIso,
+        bypassCooldown: true,
+      });
+      attendanceRef.current = res.records;
+      setAttendance(res.records);
+      saveAttendance(res.records);
+
+      if (res.event === 'check-in') {
+        showToast(`ورود «${person.name}» ثبت شد.`);
+        if (settingsRef.current.alertsEnabled) {
+          const matchedPerson = peopleRef.current.find((p) => p.id === person.id);
+          playAlertChime(matchedPerson?.isVip ? 'vip' : 'welcome');
+          if (settingsRef.current.speakGreeting) {
+            speakPersianMessage(`ورود ${person.name} ثبت شد.`);
+          }
+        }
+      } else if (res.event === 'check-out') {
+        showToast(
+          `خروج «${person.name}» ثبت شد · مدت حضور: ${formatDurationPersian(res.durationMinutes)}`,
+        );
+        if (settingsRef.current.alertsEnabled) {
+          playAlertChime('exit');
+          if (settingsRef.current.speakGreeting) {
+            speakPersianMessage(`خروج ${person.name} ثبت شد.`);
+          }
+        }
+      }
+    },
+    [showToast],
   );
 
   const matchedCount = useMemo(
@@ -1040,9 +1174,11 @@ export default function App() {
               settings={settings}
               peopleCount={people.length}
               hasActiveSource={hasActiveSource}
+              todayAttendance={todayAttendance}
               onUpdateSettings={handleUpdateSettings}
               onQuickEnroll={handleQuickEnroll}
               onInspectPerson={handleInspectPerson}
+              onManualPunch={handleManualPunch}
               onLoadDemoProfiles={() => void handleLoadDemoProfiles()}
               demoLoading={demoLoading}
             />
@@ -1053,7 +1189,17 @@ export default function App() {
           <AttendanceView
             records={attendance}
             attendanceEnabled={settings.attendanceMode}
+            triggerMode={settings.attendanceTriggerMode}
+            punchCooldownSeconds={settings.attendancePunchCooldownSeconds}
+            exitTimeoutSeconds={settings.attendanceExitSeconds}
             onToggleAttendance={(enabled) => handleUpdateSettings({ attendanceMode: enabled })}
+            onChangeTriggerMode={(mode) => handleUpdateSettings({ attendanceTriggerMode: mode })}
+            onChangePunchCooldown={(seconds) =>
+              handleUpdateSettings({ attendancePunchCooldownSeconds: seconds })
+            }
+            onChangeExitTimeout={(seconds) =>
+              handleUpdateSettings({ attendanceExitSeconds: seconds })
+            }
             onExportMonthlyExcel={handleExportMonthlyAttendance}
             onClearAttendance={handleClearAttendance}
           />

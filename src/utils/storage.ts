@@ -23,6 +23,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   mirrorCamera: true,
   autoLog: true,
   attendanceMode: true,
+  attendanceTriggerMode: 'punch',
+  attendancePunchCooldownSeconds: 60,
+  attendanceExitSeconds: 120,
   livenessEnabled: false,
   alertsEnabled: false,
   alertUnknown: true,
@@ -122,6 +125,20 @@ export function loadSettings(): AppSettings {
         typeof parsed.attendanceMode === 'boolean'
           ? parsed.attendanceMode
           : DEFAULT_SETTINGS.attendanceMode,
+      attendanceTriggerMode:
+        parsed.attendanceTriggerMode === 'presence' ? 'presence' : 'punch',
+      attendancePunchCooldownSeconds:
+        typeof parsed.attendancePunchCooldownSeconds === 'number' &&
+        parsed.attendancePunchCooldownSeconds >= 5 &&
+        parsed.attendancePunchCooldownSeconds <= 3600
+          ? parsed.attendancePunchCooldownSeconds
+          : DEFAULT_SETTINGS.attendancePunchCooldownSeconds,
+      attendanceExitSeconds:
+        typeof parsed.attendanceExitSeconds === 'number' &&
+        parsed.attendanceExitSeconds >= 10 &&
+        parsed.attendanceExitSeconds <= 3600
+          ? parsed.attendanceExitSeconds
+          : DEFAULT_SETTINGS.attendanceExitSeconds,
       livenessEnabled:
         typeof parsed.livenessEnabled === 'boolean'
           ? parsed.livenessEnabled
