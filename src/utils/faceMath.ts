@@ -2,12 +2,14 @@ import type {
   DatabaseExportPayload,
   FaceBox,
   FaceMatchResult,
+  FacePoseAngle,
   PersonRecord,
   RecognitionLogEntry,
 } from '../types/face';
 
 export const UNKNOWN_PERSON_LABEL = 'ناشناس';
-export const DEFAULT_MATCH_THRESHOLD = 0.52;
+export const DEFAULT_MATCH_THRESHOLD = 0.50;
+export const AMBIGUITY_MARGIN = 0.045;
 export const LOG_COOLDOWN_MS = 10_000;
 export const DESCRIPTOR_LENGTH = 128;
 
@@ -58,29 +60,66 @@ export function averageDescriptors(descriptors: readonly (readonly number[])[]):
 }
 
 /**
+ * Computes a robust centroid that trims extreme outlier samples when >= 4 samples exist,
+ * preventing one blurry or mis-cropped enrollment photo from pulling the identity away.
+ */
+export function robustCentroid(descriptors: readonly (readonly number[])[]): number[] {
+  if (descriptors.length === 0) return [];
+  if (descriptors.length <= 3) {
+    return averageDescriptors(descriptors);
+  }
+
+  const initialMean = averageDescriptors(descriptors);
+  const scored = descriptors.map((desc) => ({
+    desc,
+    dist: euclideanDistance(desc, initialMean),
+  }));
+  scored.sort((a, b) => a.dist - b.dist);
+
+  const medianDist = scored[Math.floor(scored.length / 2)].dist;
+  // Drop samples significantly farther from the cluster than the median
+  const maxAllowed = Math.max(medianDist * 1.45, 0.35);
+  const kept = scored.filter((item) => item.dist <= maxAllowed).map((item) => item.desc);
+
+  // Never drop more than 25% of samples
+  const minKeep = Math.ceil(descriptors.length * 0.75);
+  const finalSet = kept.length >= minKeep ? kept : scored.slice(0, minKeep).map((item) => item.desc);
+  return averageDescriptors(finalSet);
+}
+
+/**
  * Maps Euclidean distance (0..1.2+) to a human-readable similarity percentage (0..100).
  * Distances around 0.25-0.45 correspond to strong matches (75%-95%).
- * Distance at the threshold maps near ~58%-60%.
+ * Distance at the threshold maps near ~52%-55%.
  */
 export function distanceToConfidence(distance: number, threshold = DEFAULT_MATCH_THRESHOLD): number {
   if (!Number.isFinite(distance) || distance < 0) {
     return 0;
   }
-  // Smooth calibrated curve anchored around threshold
   const maxDist = Math.max(threshold * 2.1, 1.0);
   const ratio = Math.max(0, Math.min(1, 1 - distance / maxDist));
   return Math.round(ratio * 100);
 }
 
+export interface MatchOptions {
+  queryAngle?: FacePoseAngle;
+  ambiguityMargin?: number;
+}
+
 /**
  * Finds the best matching registered person for a given 128-d face descriptor.
- * Uses the minimum distance across all individual samples AND the person's centroid
- * for robust recognition across pose/lighting variations.
+ * Combines:
+ * - Top-K closest sample distances (mitigates single noisy/outlier sample false accepts)
+ * - Outlier-trimmed robust centroid (stabilizes multi-sample profiles)
+ * - Quality weighting (slightly penalizes very low detection-score samples)
+ * - Optional pose-angle affinity (favors matching angle samples on head turns)
+ * - Borderline Top-1 vs Top-2 ambiguity check (refuses shaky near-ties)
  */
 export function matchFaceDescriptor(
   query: readonly number[],
   people: readonly PersonRecord[],
   threshold = DEFAULT_MATCH_THRESHOLD,
+  options?: MatchOptions,
 ): FaceMatchResult {
   if (query.length === 0 || people.length === 0) {
     return {
@@ -94,41 +133,60 @@ export function matchFaceDescriptor(
     };
   }
 
-  let bestPerson: PersonRecord | null = null;
-  let bestDistance = Number.POSITIVE_INFINITY;
+  const candidates: { person: PersonRecord; distance: number }[] = [];
+  const queryAngle = options?.queryAngle;
+  const ambiguityMargin = options?.ambiguityMargin ?? AMBIGUITY_MARGIN;
 
   for (const person of people) {
-    const validDescriptors = person.samples
-      .map((s) => s.descriptor)
-      .filter((d) => d.length === query.length);
+    const validSamples = person.samples.filter((s) => s.descriptor.length === query.length);
+    if (validSamples.length === 0) continue;
 
-    if (validDescriptors.length === 0) continue;
+    const validDescriptors = validSamples.map((s) => s.descriptor);
+    const sampleDistances = validSamples
+      .map((sample) => {
+        const rawDist = euclideanDistance(query, sample.descriptor);
+        // Tiny penalty only for noticeably poor detection-score samples (< 0.65)
+        const qualityPenalty = sample.detectionScore > 0 && sample.detectionScore < 0.65 ? 0.025 : 0;
+        const effectiveSampleDist = rawDist + qualityPenalty;
+        return {
+          rawDist,
+          dist: effectiveSampleDist,
+          angle: sample.angle,
+        };
+      })
+      .sort((a, b) => a.dist - b.dist);
 
-    // Best single-sample match
-    let minSampleDist = Number.POSITIVE_INFINITY;
-    for (const desc of validDescriptors) {
-      const dist = euclideanDistance(query, desc);
-      if (dist < minSampleDist) {
-        minSampleDist = dist;
+    const d1 = sampleDistances[0].dist;
+    const d2 = sampleDistances.length > 1 ? sampleDistances[1].dist : d1;
+    const centroid =
+      validDescriptors.length > 1 ? robustCentroid(validDescriptors) : validDescriptors[0];
+    const centroidDist = euclideanDistance(query, centroid);
+
+    let effectiveDist: number;
+    if (validDescriptors.length === 1) {
+      effectiveDist = d1;
+    } else if (validDescriptors.length === 2) {
+      effectiveDist = 0.60 * d1 + 0.40 * centroidDist;
+    } else {
+      // Blend closest sample, second closest (guards against 1 bad sample), and robust centroid
+      effectiveDist = 0.50 * d1 + 0.22 * d2 + 0.28 * centroidDist;
+    }
+
+    // Pose-angle boost: if live face is turned and person has a sample from the same angle,
+    // allow that exact-angle sample to help recover off-angle matches cleanly.
+    if (queryAngle && queryAngle !== 'front') {
+      const sameAngle = sampleDistances.find((s) => s.angle === queryAngle);
+      if (sameAngle && sameAngle.rawDist < effectiveDist) {
+        effectiveDist = Math.min(effectiveDist, 0.72 * sameAngle.dist + 0.28 * centroidDist);
       }
     }
 
-    // Centroid match slightly stabilizes noisy frames
-    const centroid =
-      validDescriptors.length > 1 ? averageDescriptors(validDescriptors) : validDescriptors[0];
-    const centroidDist = euclideanDistance(query, centroid);
-
-    // Weighted blend favoring the closest real sample while leveraging centroid stability
-    const effectiveDist =
-      validDescriptors.length > 1 ? Math.min(minSampleDist, (minSampleDist + centroidDist) / 2) : minSampleDist;
-
-    if (effectiveDist < bestDistance) {
-      bestDistance = effectiveDist;
-      bestPerson = person;
+    if (Number.isFinite(effectiveDist)) {
+      candidates.push({ person, distance: effectiveDist });
     }
   }
 
-  if (!bestPerson || !Number.isFinite(bestDistance)) {
+  if (candidates.length === 0) {
     return {
       matched: false,
       personId: null,
@@ -140,18 +198,34 @@ export function matchFaceDescriptor(
     };
   }
 
-  const roundedDist = Math.round(bestDistance * 1000) / 1000;
-  const confidence = distanceToConfidence(bestDistance, threshold);
-  const matched = bestDistance <= threshold;
+  candidates.sort((a, b) => a.distance - b.distance);
+  const best = candidates[0];
+  const runnerUp = candidates.length > 1 ? candidates[1] : null;
+  const roundedDist = Math.round(best.distance * 1000) / 1000;
+  const confidence = distanceToConfidence(best.distance, threshold);
+  const margin = runnerUp ? Math.round((runnerUp.distance - best.distance) * 1000) / 1000 : undefined;
+
+  // Ambiguity check: only reject near-ties when the best match is already in the borderline zone
+  const withinThreshold = best.distance <= threshold;
+  const isAmbiguous = Boolean(
+    withinThreshold &&
+      runnerUp &&
+      best.distance > threshold * 0.68 &&
+      runnerUp.distance - best.distance < ambiguityMargin,
+  );
+  const matched = withinThreshold && !isAmbiguous;
 
   return {
     matched,
-    personId: matched ? bestPerson.id : null,
-    personName: matched ? bestPerson.name : UNKNOWN_PERSON_LABEL,
-    personRole: matched ? bestPerson.role : '',
+    personId: matched ? best.person.id : null,
+    personName: matched ? best.person.name : UNKNOWN_PERSON_LABEL,
+    personRole: matched ? best.person.role : '',
     distance: roundedDist,
     confidence,
     threshold,
+    runnerUpName: runnerUp?.person.name,
+    margin,
+    isAmbiguous,
   };
 }
 

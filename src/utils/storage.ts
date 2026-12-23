@@ -18,7 +18,8 @@ export const MAX_STORED_ATTENDANCE = 2000;
 
 export const DEFAULT_SETTINGS: AppSettings = {
   threshold: DEFAULT_MATCH_THRESHOLD,
-  detector: 'tiny',
+  detector: 'ssd',
+  enhancedAccuracy: true,
   showLandmarks: true,
   mirrorCamera: true,
   autoLog: true,
@@ -111,7 +112,11 @@ export function loadSettings(): AppSettings {
         typeof parsed.threshold === 'number' && parsed.threshold >= 0.3 && parsed.threshold <= 0.75
           ? parsed.threshold
           : DEFAULT_SETTINGS.threshold,
-      detector: parsed.detector === 'ssd' ? 'ssd' : 'tiny',
+      detector: parsed.detector === 'tiny' ? 'tiny' : 'ssd',
+      enhancedAccuracy:
+        typeof parsed.enhancedAccuracy === 'boolean'
+          ? parsed.enhancedAccuracy
+          : DEFAULT_SETTINGS.enhancedAccuracy,
       showLandmarks:
         typeof parsed.showLandmarks === 'boolean'
           ? parsed.showLandmarks

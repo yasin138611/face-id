@@ -86,6 +86,56 @@ test('matchFaceDescriptor identifies matching person and rejects unknown faces',
   assert.equal(emptyDb.confidence, 0);
 });
 
+test('matchFaceDescriptor trims single outlier sample and flags borderline ambiguity', () => {
+  const people = [
+    makePerson('p1', 'سارا احمدی', [0.10, 0.11, 0.12, 0.90]), // 0.90 is a noisy outlier
+    makePerson('p2', 'علی رضایی', [0.55, 0.56, 0.57]),
+  ];
+
+  // Query near ali should NOT be hijacked by sara's single 0.90 outlier
+  const matchAli = matchFaceDescriptor(makeDescriptor(0.56), people, 0.50);
+  assert.equal(matchAli.matched, true);
+  assert.equal(matchAli.personId, 'p2');
+
+  // Borderline near-tie between two people should be flagged as ambiguous
+  const twins = [
+    makePerson('t1', 'نفر اول', [0.0]),
+    makePerson('t2', 'نفر دوم', [0.79]),
+  ];
+  const tie = matchFaceDescriptor(makeDescriptor(0.39), twins, 0.50);
+  assert.equal(tie.matched, false);
+  assert.equal(tie.isAmbiguous, true);
+  assert.equal(tie.runnerUpName, 'نفر دوم');
+
+  // Strong confident match ignores runnerUp margin even if close to another
+  const strong = matchFaceDescriptor(makeDescriptor(0.05), twins, 0.50);
+  assert.equal(strong.matched, true);
+  assert.equal(strong.personId, 't1');
+  assert.equal(strong.isAmbiguous, false);
+});
+
+test('matchFaceDescriptor boosts matching off-angle samples cleanly', () => {
+  const now = '2026-12-23T08:00:00.000Z';
+  const person: PersonRecord = {
+    id: 'p_pose',
+    name: 'مهسا کریمی',
+    role: 'مدیر',
+    notes: '',
+    samples: [
+      { id: 's1', descriptor: makeDescriptor(0.0), thumbnail: '', createdAt: now, detectionScore: 0.95, angle: 'front' },
+      { id: 's2', descriptor: makeDescriptor(0.02), thumbnail: '', createdAt: now, detectionScore: 0.94, angle: 'front' },
+      { id: 's3', descriptor: makeDescriptor(0.42), thumbnail: '', createdAt: now, detectionScore: 0.90, angle: 'left' },
+    ],
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const withoutPose = matchFaceDescriptor(makeDescriptor(0.44), [person], 0.50);
+  const withPose = matchFaceDescriptor(makeDescriptor(0.44), [person], 0.50, { queryAngle: 'left' });
+  assert.ok(withPose.distance < withoutPose.distance);
+  assert.equal(withPose.matched, true);
+});
+
 test('computeContainedRect and projectFaceBox handle aspect ratios and mirroring', () => {
   // Wide 16:9 image inside square 400x400 container
   const rect = computeContainedRect(1600, 900, 400, 400);

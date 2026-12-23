@@ -25,6 +25,7 @@ import {
   computeAngleCoverage,
   estimateFacePoseFromLandmarks,
 } from '../utils/facePose';
+import { isDuplicateSample } from '../utils/faceQuality';
 
 interface EnrollModalProps {
   open: boolean;
@@ -139,7 +140,7 @@ export function EnrollModal({
     setCamError(null);
     setFeedback(null);
     try {
-      await ensureFaceModels(false);
+      await ensureFaceModels(true);
     } catch {
       setCamError({
         code: 'busy-or-error',
@@ -178,17 +179,21 @@ export function EnrollModal({
     window.setTimeout(() => setFlashActive(false), 160);
   };
 
-  const captureSingleFrame = async (): Promise<
-    { ok: true; angle: FacePoseAngle } | { ok: false; error: string }
-  > => {
+  const captureSingleFrame = async (options?: {
+    skipDuplicate?: boolean;
+    existingSamples?: FaceSample[];
+  }): Promise<{ ok: true; angle: FacePoseAngle; qualityLabel?: string } | { ok: false; error: string }> => {
     const video = videoRef.current;
     if (!video || video.readyState < 2) {
       return { ok: false, error: 'تصویر وبکم هنوز آماده نیست.' };
     }
 
     const found = await detectAndRecognizeFaces(video, [], {
-      detector: 'tiny',
+      detector: 'ssd',
       threshold: 0.5,
+      enhancedAccuracy: true,
+      useFlipTTA: true,
+      mirrorX: true,
     });
     if (found.length === 0) {
       return {
@@ -204,6 +209,22 @@ export function EnrollModal({
     }
 
     const face = found[0];
+    if (face.quality && !face.quality.ok) {
+      const reason = face.quality.issues[0] || 'نور یا وضوح کافی نیست';
+      return {
+        ok: false,
+        error: `کیفیت نمونه پایین است (${reason}). لطفاً نور و فاصله را اصلاح کنید.`,
+      };
+    }
+
+    const compareList = options?.existingSamples ?? samples;
+    if (options?.skipDuplicate && isDuplicateSample(face.descriptor, compareList)) {
+      return {
+        ok: false,
+        error: 'این زاویه بسیار شبیه نمونه قبلی بود؛ لطفاً سر را کمی بیشتر بچرخانید.',
+      };
+    }
+
     const pose = estimateFacePoseFromLandmarks(face.landmarks, { mirrorX: true });
     const newSample: FaceSample = {
       id: cryptoId('sample'),
@@ -215,7 +236,10 @@ export function EnrollModal({
     };
     triggerShutterFlash();
     setSamples((prev) => [...prev, newSample]);
-    return { ok: true, angle: pose.angle };
+    if (options?.existingSamples) {
+      options.existingSamples.push(newSample);
+    }
+    return { ok: true, angle: pose.angle, qualityLabel: face.quality?.label };
   };
 
   const handleCaptureFromCamera = async () => {
@@ -237,9 +261,10 @@ export function EnrollModal({
       if (!res.ok) {
         setFeedback({ kind: 'error', text: res.error });
       } else {
+        const qualitySuffix = res.qualityLabel ? ` (کیفیت: ${res.qualityLabel})` : '';
         setFeedback({
           kind: 'success',
-          text: `نمونه زاویه «${ANGLE_LABEL_MAP[res.angle]}» ثبت شد. برای دقت بهتر، زاویه‌های دیگر را هم بگیرید.`,
+          text: `نمونه زاویه «${ANGLE_LABEL_MAP[res.angle]}» ثبت شد${qualitySuffix}. برای دقت بهتر، زاویه‌های دیگر را هم بگیرید.`,
         });
       }
     } catch {
@@ -267,6 +292,7 @@ export function EnrollModal({
     setSampleError(null);
 
     const capturedAngles: string[] = [];
+    const trackedExisting = [...samples];
     try {
       for (let i = 0; i < shotCount; i += 1) {
         if (burstCancelledRef.current || !streamRef.current) break;
@@ -277,7 +303,10 @@ export function EnrollModal({
         );
         await new Promise<void>((resolve) => window.setTimeout(resolve, i === 0 ? 700 : 1400));
         if (burstCancelledRef.current || !streamRef.current) break;
-        const res = await captureSingleFrame();
+        const res = await captureSingleFrame({
+          skipDuplicate: true,
+          existingSamples: trackedExisting,
+        });
         if (res.ok) {
           capturedAngles.push(ANGLE_LABEL_MAP[res.angle]);
         }
@@ -322,6 +351,7 @@ export function EnrollModal({
       const added: FaceSample[] = [];
       let skipped = 0;
       let multiFace = 0;
+      let lowQuality = 0;
 
       for (const file of Array.from(files).slice(0, remaining)) {
         if (!file.type.startsWith('image/')) continue;
@@ -331,11 +361,15 @@ export function EnrollModal({
           const found = await detectAndRecognizeFaces(img, [], {
             detector: 'ssd',
             threshold: 0.5,
+            enhancedAccuracy: true,
+            useFlipTTA: true,
           });
           if (found.length === 0) {
             skipped += 1;
           } else if (found.length > 1) {
             multiFace += 1;
+          } else if (found[0].quality && found[0].quality.score < 32) {
+            lowQuality += 1;
           } else {
             const pose = estimateFacePoseFromLandmarks(found[0].landmarks);
             added.push({
@@ -354,10 +388,16 @@ export function EnrollModal({
 
       if (added.length > 0) {
         setSamples((prev) => [...prev, ...added]);
-        const notesParts = [`${added.length} نمونه چهره استخراج شد.`];
+        const notesParts = [`${added.length} نمونه چهره با دقت بالا استخراج شد.`];
         if (skipped > 0) notesParts.push(`${skipped} تصویر بدون چهره رد شد.`);
         if (multiFace > 0) notesParts.push(`${multiFace} تصویر چندچهره رد شد.`);
+        if (lowQuality > 0) notesParts.push(`${lowQuality} تصویر خیلی تار/کم‌نور رد شد.`);
         setFeedback({ kind: 'success', text: notesParts.join(' ') });
+      } else if (lowQuality > 0) {
+        setFeedback({
+          kind: 'error',
+          text: 'کیفیت تصویر انتخاب‌شده خیلی پایین (تار یا کم‌نور) است. عکس واضح‌تری انتخاب کنید.',
+        });
       } else if (multiFace > 0) {
         setFeedback({
           kind: 'error',

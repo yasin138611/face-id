@@ -65,8 +65,10 @@ import {
   type LivenessTrackerState,
 } from './utils/liveness';
 import { playAlertChime, speakPersianMessage } from './utils/alerts';
+import { FaceTrackStabilizer } from './utils/faceTracker';
 
-const WEBCAM_DETECT_INTERVAL_MS = 220;
+const WEBCAM_INTERVAL_TINY_MS = 200;
+const WEBCAM_INTERVAL_SSD_MS = 300;
 const ALERT_COOLDOWN_MS = 20_000;
 
 export default function App() {
@@ -125,6 +127,7 @@ export default function App() {
   const busyDetectRef = useRef(false);
   const lastDetectTsRef = useRef(0);
   const livenessMapRef = useRef<Map<string, LivenessTrackerState>>(new Map());
+  const trackStabilizerRef = useRef(new FaceTrackStabilizer({ confirmFrames: 2, maxHistory: 4 }));
   const lastAlertTsRef = useRef<Map<string, number>>(new Map());
 
   const peopleRef = useRef(people);
@@ -227,9 +230,11 @@ export default function App() {
       if (items.length === 0) return;
       const currentSettings = settingsRef.current;
       const requireLiveness = source === 'webcam' && currentSettings.livenessEnabled;
-      const eligible = requireLiveness
-        ? items.filter((face) => face.livenessStatus === 'verified')
-        : items;
+      const eligible = items.filter((face) => {
+        if (source === 'webcam' && face.trackPending) return false;
+        if (requireLiveness && face.livenessStatus !== 'verified') return false;
+        return true;
+      });
 
       if (eligible.length === 0) return;
 
@@ -414,7 +419,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    void initModels(false);
+    void initModels(settingsRef.current.detector === 'ssd');
   }, [initModels]);
 
   // Clear canvas helper
@@ -461,10 +466,16 @@ export default function App() {
   useEffect(() => {
     setDetections((prev) => {
       if (prev.length === 0) return prev;
-      const updated = prev.map((face) => ({
-        ...face,
-        match: matchFaceDescriptor(face.descriptor, people, settings.threshold),
-      }));
+      const mirrorX = sourceModeRef.current === 'webcam' && settingsRef.current.mirrorCamera;
+      const updated = prev.map((face) => {
+        const pose = estimateFacePoseFromLandmarks(face.landmarks, { mirrorX });
+        return {
+          ...face,
+          match: matchFaceDescriptor(face.descriptor, people, settings.threshold, {
+            queryAngle: pose.angle,
+          }),
+        };
+      });
       redrawCurrentOverlay(updated);
       return updated;
     });
@@ -497,6 +508,7 @@ export default function App() {
     setCameraActive(false);
     setCameraPaused(false);
     livenessMapRef.current.clear();
+    trackStabilizerRef.current.clear();
     setDetections([]);
     clearCanvas();
   }, [clearCanvas]);
@@ -533,31 +545,68 @@ export default function App() {
         sourceModeRef.current === 'webcam' &&
         !cameraPausedRef.current;
 
+      const detectInterval =
+        settingsRef.current.detector === 'ssd' ? WEBCAM_INTERVAL_SSD_MS : WEBCAM_INTERVAL_TINY_MS;
       if (
         shouldProcess &&
         !busyDetectRef.current &&
-        now - lastDetectTsRef.current >= WEBCAM_DETECT_INTERVAL_MS
+        now - lastDetectTsRef.current >= detectInterval
       ) {
         const video = videoRef.current;
         if (video && video.readyState >= 2 && video.videoWidth > 0) {
           busyDetectRef.current = true;
           lastDetectTsRef.current = now;
+          const useEnhanced = settingsRef.current.enhancedAccuracy;
+          const mirrorX = settingsRef.current.mirrorCamera;
           void detectAndRecognizeFaces(video, peopleRef.current, {
             detector: settingsRef.current.detector,
             threshold: settingsRef.current.threshold,
+            enhancedAccuracy: useEnhanced,
+            useFlipTTA: false,
+            mirrorX,
           })
             .then((found) => {
               if (!streamRef.current || sourceModeRef.current !== 'webcam') return;
               const nowMs = Date.now();
               const checkLiveness = settingsRef.current.livenessEnabled;
 
+              const stabilized = useEnhanced
+                ? (() => {
+                    const tracks = trackStabilizerRef.current.update(
+                      found.map((face) => ({
+                        box: face.box,
+                        descriptor: face.descriptor,
+                        weight: Math.max(0.2, (face.quality?.score ?? 70) / 100) * face.detectionScore,
+                      })),
+                      nowMs,
+                    );
+                    return found.map((face, idx) => {
+                      const tr = tracks[idx];
+                      const pose = estimateFacePoseFromLandmarks(face.landmarks, { mirrorX });
+                      const match = matchFaceDescriptor(
+                        tr.smoothedDescriptor,
+                        peopleRef.current,
+                        settingsRef.current.threshold,
+                        { queryAngle: pose.angle },
+                      );
+                      const vote = tr.updateMatch(match);
+                      return {
+                        ...face,
+                        descriptor: tr.smoothedDescriptor,
+                        match,
+                        trackPending: !vote.confirmed && peopleRef.current.length > 0,
+                      };
+                    });
+                  })()
+                : found;
+
               const processed: DetectedFaceItem[] = checkLiveness
-                ? found.map((face) => {
+                ? stabilized.map((face) => {
                     const key = face.match.personId ?? 'unknown';
                     const prevState =
                       livenessMapRef.current.get(key) ?? createInitialLivenessState(nowMs);
                     const nextState = updateLivenessState(prevState, face.landmarks, nowMs, {
-                      mirrorX: settingsRef.current.mirrorCamera,
+                      mirrorX,
                     });
                     livenessMapRef.current.set(key, nextState);
                     return {
@@ -566,7 +615,7 @@ export default function App() {
                       livenessMethod: nextState.method,
                     };
                   })
-                : found.map((face) => ({
+                : stabilized.map((face) => ({
                     ...face,
                     livenessStatus: 'disabled',
                     livenessMethod: null,
@@ -680,6 +729,8 @@ export default function App() {
         const found = await detectAndRecognizeFaces(img, peopleRef.current, {
           detector: activeDetector,
           threshold: settingsRef.current.threshold,
+          enhancedAccuracy: settingsRef.current.enhancedAccuracy,
+          useFlipTTA: settingsRef.current.enhancedAccuracy,
         });
 
         setDetections(found);
@@ -756,6 +807,9 @@ export default function App() {
         }
         if (patch.livenessEnabled === false) {
           livenessMapRef.current.clear();
+        }
+        if (patch.enhancedAccuracy === false) {
+          trackStabilizerRef.current.clear();
         }
         return next;
       });
@@ -889,6 +943,8 @@ export default function App() {
           const found = await detectAndRecognizeFaces(img, [], {
             detector: 'ssd',
             threshold: 0.5,
+            enhancedAccuracy: true,
+            useFlipTTA: true,
           });
           if (found.length > 0) {
             const pose = estimateFacePoseFromLandmarks(found[0].landmarks);

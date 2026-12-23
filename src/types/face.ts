@@ -46,6 +46,18 @@ export interface FaceMatchResult {
   distance: number; // Euclidean distance (0 = identical, lower is better)
   confidence: number; // 0..100 human-readable similarity percentage
   threshold: number;
+  runnerUpName?: string;
+  margin?: number; // Gap between top-1 and top-2 distances
+  isAmbiguous?: boolean;
+}
+
+export interface FaceQualityInfo {
+  score: number; // 0..100
+  ok: boolean;
+  label: 'عالی' | 'خوب' | 'ضعیف';
+  issues: string[];
+  luminance: number;
+  blurScore: number;
 }
 
 export type LivenessStatus = 'disabled' | 'checking' | 'verified';
@@ -58,6 +70,9 @@ export interface DetectedFaceItem {
   thumbnail: string;
   detectionScore: number;
   match: FaceMatchResult;
+  quality?: FaceQualityInfo;
+  lightingEnhanced?: boolean;
+  trackPending?: boolean;
   livenessStatus?: LivenessStatus;
   livenessMethod?: 'blink' | 'head-turn' | null;
 }
@@ -99,8 +114,9 @@ export interface AttendanceRecord {
 export type AttendanceTriggerMode = 'punch' | 'presence';
 
 export interface AppSettings {
-  threshold: number; // 0.35..0.70, default 0.52
+  threshold: number; // 0.35..0.70, default 0.50
   detector: DetectorModel;
+  enhancedAccuracy: boolean; // Multi-frame smoothing, TTA flip-averaging, & low-light boost
   showLandmarks: boolean;
   mirrorCamera: boolean;
   autoLog: boolean;

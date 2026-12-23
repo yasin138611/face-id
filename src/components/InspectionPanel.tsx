@@ -95,10 +95,22 @@ export function InspectionPanel({
                         </h3>
                         <span
                           className={`text-[12px] font-semibold shrink-0 ${
-                            isMatched ? 'text-[#047857]' : 'text-[#B91C1C]'
+                            face.trackPending
+                              ? 'text-[#475569]'
+                              : match.isAmbiguous
+                                ? 'text-[#92400E]'
+                                : isMatched
+                                  ? 'text-[#047857]'
+                                  : 'text-[#B91C1C]'
                           }`}
                         >
-                          {isMatched ? 'شناسایی شد' : 'ناشناس'}
+                          {face.trackPending
+                            ? 'در حال تأیید'
+                            : match.isAmbiguous
+                              ? 'نامطمئن'
+                              : isMatched
+                                ? 'شناسایی شد'
+                                : 'ناشناس'}
                         </span>
                       </div>
 
@@ -144,6 +156,23 @@ export function InspectionPanel({
                             style={{ width: `${Math.max(4, match.confidence)}%` }}
                           />
                         </div>
+                      )}
+
+                      {/* Ambiguity / Lighting / Quality Subtle Feedback */}
+                      {match.isAmbiguous && match.runnerUpName && (
+                        <p className="mt-2 text-[11px] font-medium text-[#92400E]">
+                          شباهت نزدیک بین دو پروفایل — کمی رو به دوربین و واضح‌تر قرار بگیرید.
+                        </p>
+                      )}
+                      {!match.isAmbiguous && face.quality && !face.quality.ok && (
+                        <p className="mt-1.5 text-[11px] text-[#6B7280]">
+                          کیفیت تصویر: {face.quality.issues[0] || face.quality.label}
+                        </p>
+                      )}
+                      {face.lightingEnhanced && (
+                        <p className="mt-1 text-[11px] text-[#0F766E]">
+                          بهبود خودکار نور و کنتراست اعمال شد
+                        </p>
                       )}
 
                       {/* Liveness Anti-Spoof Status */}
@@ -311,7 +340,7 @@ export function InspectionPanel({
                   : 'text-[#4B5563] hover:text-[#111827]'
               }`}
             >
-              سریع (وبکم)
+              سریع (سبک)
             </button>
             <button
               type="button"
@@ -322,13 +351,22 @@ export function InspectionPanel({
                   : 'text-[#4B5563] hover:text-[#111827]'
               }`}
             >
-              دقیق (تصویر)
+              دقیق (SSD)
             </button>
           </div>
         </div>
 
         {/* Toggles */}
         <div className="space-y-2.5 pt-1">
+          <label className="flex items-center justify-between gap-2 text-[12px] text-[#374151] cursor-pointer">
+            <span>تقویت هوشمند (تثبیت و نور کم)</span>
+            <input
+              type="checkbox"
+              checked={settings.enhancedAccuracy}
+              onChange={(e) => onUpdateSettings({ enhancedAccuracy: e.target.checked })}
+              className="w-4 h-4 accent-[#0F766E] rounded"
+            />
+          </label>
           <label className="flex items-center justify-between gap-2 text-[12px] text-[#374151] cursor-pointer">
             <span>نمایش نقاط کلیدی چهره</span>
             <input
