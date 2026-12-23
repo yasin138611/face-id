@@ -1,0 +1,917 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { TopBar } from './components/TopBar';
+import { LiveStage } from './components/LiveStage';
+import { InspectionPanel } from './components/InspectionPanel';
+import { EnrollModal } from './components/EnrollModal';
+import { PeopleBank } from './components/PeopleBank';
+import { HistoryView } from './components/HistoryView';
+import {
+  detectAndRecognizeFaces,
+  drawDetectionsOverlay,
+  ensureFaceModels,
+  loadImageElement,
+} from './services/faceEngine';
+import type {
+  AppSettings,
+  AppView,
+  DetectedFaceItem,
+  FaceSample,
+  LiveSourceMode,
+  PersonRecord,
+  RecognitionLogEntry,
+  SamplePortraitAsset,
+} from './types/face';
+import {
+  createDatabaseExport,
+  cryptoId,
+  logsToCsv,
+  matchFaceDescriptor,
+  parseImportedDatabase,
+  shouldLogRecognition,
+} from './utils/faceMath';
+import { SAMPLE_PORTRAITS } from './utils/sampleAssets';
+import {
+  loadLogs,
+  loadPeople,
+  loadSettings,
+  MAX_STORED_LOGS,
+  saveLogs,
+  savePeople,
+  saveSettings,
+} from './utils/storage';
+
+const WEBCAM_DETECT_INTERVAL_MS = 220;
+
+export default function App() {
+  const [activeView, setActiveView] = useState<AppView>('live');
+  const [sourceMode, setSourceMode] = useState<LiveSourceMode>('webcam');
+
+  // Persistent state
+  const [people, setPeople] = useState<PersonRecord[]>(() => loadPeople());
+  const [logs, setLogs] = useState<RecognitionLogEntry[]>(() => loadLogs());
+  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+
+  // Model loading state
+  const [modelsLoading, setModelsLoading] = useState(true);
+  const [modelProgressLabel, setModelProgressLabel] = useState('در حال راه‌اندازی...');
+  const [modelProgressPercent, setModelProgressPercent] = useState(12);
+  const [modelError, setModelError] = useState<string | null>(null);
+
+  // Webcam state
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraPaused, setCameraPaused] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraDevices, setCameraDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedDeviceId, setSelectedDeviceId] = useState('');
+
+  // Image test state
+  const [imageSrc, setImageSrc] = useState<string | null>(null);
+  const [imageLabel, setImageLabel] = useState('');
+  const [imageAnalyzing, setImageAnalyzing] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
+
+  // Detections state
+  const [detections, setDetections] = useState<DetectedFaceItem[]>([]);
+
+  // Modal & UI feedback
+  const [enrollOpen, setEnrollOpen] = useState(false);
+  const [editingPerson, setEditingPerson] = useState<PersonRecord | null>(null);
+  const [enrollInitialSamples, setEnrollInitialSamples] = useState<FaceSample[]>([]);
+  const [highlightedPersonId, setHighlightedPersonId] = useState<string | null>(null);
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Refs for loop stability
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const imageRef = useRef<HTMLImageElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const objectUrlRef = useRef<string | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const busyDetectRef = useRef(false);
+  const lastDetectTsRef = useRef(0);
+
+  const peopleRef = useRef(people);
+  const logsRef = useRef(logs);
+  const settingsRef = useRef(settings);
+  const cameraPausedRef = useRef(cameraPaused);
+  const activeViewRef = useRef(activeView);
+  const sourceModeRef = useRef(sourceMode);
+
+  useEffect(() => {
+    peopleRef.current = people;
+  }, [people]);
+
+  useEffect(() => {
+    logsRef.current = logs;
+  }, [logs]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+    saveSettings(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    cameraPausedRef.current = cameraPaused;
+  }, [cameraPaused]);
+
+  useEffect(() => {
+    activeViewRef.current = activeView;
+  }, [activeView]);
+
+  useEffect(() => {
+    sourceModeRef.current = sourceMode;
+  }, [sourceMode]);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 3200);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  // Persist people & logs
+  const commitPeople = useCallback((next: PersonRecord[]) => {
+    const res = savePeople(next);
+    if (!res.ok) {
+      return res;
+    }
+    setPeople(next);
+    return { ok: true as const };
+  }, []);
+
+  const recordLogEntries = useCallback(
+    (items: DetectedFaceItem[], source: LiveSourceMode) => {
+      if (!settingsRef.current.autoLog || items.length === 0) return;
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const additions: RecognitionLogEntry[] = [];
+
+      for (const face of items) {
+        const { match } = face;
+        if (
+          shouldLogRecognition(
+            [...additions, ...logsRef.current],
+            match.personId,
+            match.personName,
+            nowMs,
+            source === 'image' ? 1500 : 10_000,
+          )
+        ) {
+          additions.push({
+            id: cryptoId('log'),
+            timestamp: nowIso,
+            source,
+            matched: match.matched,
+            personId: match.personId,
+            personName: match.personName,
+            personRole: match.personRole,
+            confidence: match.confidence,
+            distance: match.distance,
+            thumbnail: face.thumbnail,
+          });
+        }
+      }
+
+      if (additions.length > 0) {
+        const updated = [...additions, ...logsRef.current].slice(0, MAX_STORED_LOGS);
+        logsRef.current = updated;
+        setLogs(updated);
+        saveLogs(updated);
+      }
+    },
+    [],
+  );
+
+  // Load face recognition models from local /models directory
+  const initModels = useCallback(async (needSsd = false) => {
+    setModelsLoading(true);
+    setModelError(null);
+    try {
+      await ensureFaceModels(needSsd, (label, percent) => {
+        setModelProgressLabel(label);
+        setModelProgressPercent(percent);
+      });
+    } catch {
+      setModelError(
+        'امکان بارگذاری فایل‌های مدل تشخیص چهره وجود نداشت. صفحه را بازنشانی کنید و دوباره امتحان نمایید.',
+      );
+    } finally {
+      setModelsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void initModels(false);
+  }, [initModels]);
+
+  // Clear canvas helper
+  const clearCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+  }, []);
+
+  // Re-draw overlay whenever detections or visual toggles change
+  const redrawCurrentOverlay = useCallback(
+    (items: DetectedFaceItem[]) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      if (sourceModeRef.current === 'webcam') {
+        const video = videoRef.current;
+        if (!video || !video.videoWidth || !video.videoHeight) {
+          clearCanvas();
+          return;
+        }
+        drawDetectionsOverlay(canvas, items, video.videoWidth, video.videoHeight, {
+          mirror: settingsRef.current.mirrorCamera,
+          showLandmarks: settingsRef.current.showLandmarks,
+        });
+      } else {
+        const img = imageRef.current;
+        if (!img || !img.naturalWidth || !img.naturalHeight) {
+          clearCanvas();
+          return;
+        }
+        drawDetectionsOverlay(canvas, items, img.naturalWidth, img.naturalHeight, {
+          mirror: false,
+          showLandmarks: settingsRef.current.showLandmarks,
+        });
+      }
+    },
+    [clearCanvas],
+  );
+
+  // Re-match currently detected faces instantaneously whenever threshold or people database updates
+  useEffect(() => {
+    setDetections((prev) => {
+      if (prev.length === 0) return prev;
+      const updated = prev.map((face) => ({
+        ...face,
+        match: matchFaceDescriptor(face.descriptor, people, settings.threshold),
+      }));
+      redrawCurrentOverlay(updated);
+      return updated;
+    });
+  }, [people, settings.threshold, redrawCurrentOverlay]);
+
+  useEffect(() => {
+    redrawCurrentOverlay(detections);
+  }, [settings.showLandmarks, settings.mirrorCamera, detections, redrawCurrentOverlay]);
+
+  // Handle window resize to keep overlay aligned
+  useEffect(() => {
+    const onResize = () => redrawCurrentOverlay(detections);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [detections, redrawCurrentOverlay]);
+
+  // Stop webcam cleanly
+  const stopCamera = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraActive(false);
+    setCameraPaused(false);
+    setDetections([]);
+    clearCanvas();
+  }, [clearCanvas]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
+      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+    };
+  }, []);
+
+  // List available camera devices
+  const refreshCameraDevices = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter((d) => d.kind === 'videoinput');
+      setCameraDevices(cams);
+      if (cams.length > 0 && !selectedDeviceId) {
+        setSelectedDeviceId(cams[0].deviceId);
+      }
+    } catch {
+      // Ignore enumeration errors
+    }
+  }, [selectedDeviceId]);
+
+  // Real-time webcam detection loop
+  const runDetectionLoop = useCallback(
+    function tick(now: number) {
+      if (!streamRef.current) return;
+      const shouldProcess =
+        activeViewRef.current === 'live' &&
+        sourceModeRef.current === 'webcam' &&
+        !cameraPausedRef.current;
+
+      if (
+        shouldProcess &&
+        !busyDetectRef.current &&
+        now - lastDetectTsRef.current >= WEBCAM_DETECT_INTERVAL_MS
+      ) {
+        const video = videoRef.current;
+        if (video && video.readyState >= 2 && video.videoWidth > 0) {
+          busyDetectRef.current = true;
+          lastDetectTsRef.current = now;
+          void detectAndRecognizeFaces(video, peopleRef.current, {
+            detector: settingsRef.current.detector,
+            threshold: settingsRef.current.threshold,
+          })
+            .then((found) => {
+              if (!streamRef.current || sourceModeRef.current !== 'webcam') return;
+              setDetections(found);
+              redrawCurrentOverlay(found);
+              recordLogEntries(found, 'webcam');
+            })
+            .catch(() => {
+              // Skip transient frame errors silently
+            })
+            .finally(() => {
+              busyDetectRef.current = false;
+            });
+        }
+      }
+
+      rafRef.current = requestAnimationFrame(tick);
+    },
+    [redrawCurrentOverlay, recordLogEntries],
+  );
+
+  // Start webcam
+  const startCamera = useCallback(
+    async (deviceIdOverride?: string) => {
+      setCameraError(null);
+      setSourceMode('webcam');
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraError(
+          'مرورگر شما یا محیط فعلی از دسترسی به وبکم پشتیبانی نمی‌کند. می‌توانید از بخش «بررسی تصویر» استفاده کنید.',
+        );
+        return;
+      }
+
+      try {
+        await ensureFaceModels(settingsRef.current.detector === 'ssd');
+        if (streamRef.current) {
+          streamRef.current.getTracks().forEach((t) => t.stop());
+        }
+
+        const targetDeviceId = deviceIdOverride ?? selectedDeviceId;
+        const constraints: MediaStreamConstraints = {
+          video: targetDeviceId
+            ? { deviceId: { exact: targetDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+            : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        };
+
+        const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        streamRef.current = stream;
+
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play();
+        }
+
+        setCameraActive(true);
+        setCameraPaused(false);
+        await refreshCameraDevices();
+
+        if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+        rafRef.current = requestAnimationFrame(runDetectionLoop);
+      } catch (err) {
+        const name = err instanceof Error ? err.name : '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          setCameraError(
+            'اجازه دسترسی به دوربین داده نشد. مجوز دوربین را در مرورگر فعال کنید یا از بخش «بررسی تصویر» کمک بگیرید.',
+          );
+        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          setCameraError(
+            'هیچ وبکمی روی این دستگاه پیدا نشد. می‌توانید با انتخاب یک عکس یا تصاویر نمونه در بخش «بررسی تصویر» برنامه را امتحان کنید.',
+          );
+        } else {
+          setCameraError(
+            'راه‌اندازی وبکم با خطا مواجه شد. مطمئن شوید برنامه دیگری از دوربین استفاده نمی‌کند یا از بخش «بررسی تصویر» استفاده کنید.',
+          );
+        }
+        setCameraActive(false);
+      }
+    },
+    [selectedDeviceId, refreshCameraDevices, runDetectionLoop],
+  );
+
+  // Analyze static image
+  const analyzeStaticImage = useCallback(
+    async (src: string, label: string, detectorOverride?: AppSettings['detector']) => {
+      setImageSrc(src);
+      setImageLabel(label);
+      setImageError(null);
+      setImageAnalyzing(true);
+      setDetections([]);
+      clearCanvas();
+
+      try {
+        const activeDetector = detectorOverride ?? settingsRef.current.detector;
+        await ensureFaceModels(activeDetector === 'ssd');
+        const img = await loadImageElement(src);
+
+        // Wait a frame so DOM <img> has updated natural dimensions & layout
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+        const found = await detectAndRecognizeFaces(img, peopleRef.current, {
+          detector: activeDetector,
+          threshold: settingsRef.current.threshold,
+        });
+
+        setDetections(found);
+        // Ensure canvas dimensions match rendered <img>
+        requestAnimationFrame(() => {
+          const canvas = canvasRef.current;
+          if (canvas && img.naturalWidth && img.naturalHeight) {
+            drawDetectionsOverlay(canvas, found, img.naturalWidth, img.naturalHeight, {
+              mirror: false,
+              showLandmarks: settingsRef.current.showLandmarks,
+            });
+          }
+        });
+        recordLogEntries(found, 'image');
+      } catch {
+        setImageError('تحلیل تصویر با خطا مواجه شد. لطفاً تصویر واضح‌تری انتخاب کنید.');
+      } finally {
+        setImageAnalyzing(false);
+      }
+    },
+    [clearCanvas, recordLogEntries],
+  );
+
+  const handleSelectImageFile = useCallback(
+    (file: File) => {
+      if (objectUrlRef.current) {
+        URL.revokeObjectURL(objectUrlRef.current);
+      }
+      const url = URL.createObjectURL(file);
+      objectUrlRef.current = url;
+      setSourceMode('image');
+      void analyzeStaticImage(url, file.name, 'ssd');
+    },
+    [analyzeStaticImage],
+  );
+
+  const handleSelectSamplePortrait = useCallback(
+    (sample: SamplePortraitAsset) => {
+      setSourceMode('image');
+      void analyzeStaticImage(sample.src, sample.label, settingsRef.current.detector);
+    },
+    [analyzeStaticImage],
+  );
+
+  // Switch between webcam and image source modes
+  const handleChangeSourceMode = useCallback(
+    (mode: LiveSourceMode) => {
+      setSourceMode(mode);
+      if (mode === 'image') {
+        if (cameraActive) {
+          stopCamera();
+        }
+        // If we already have an image loaded, re-analyze it cleanly
+        if (imageSrc) {
+          void analyzeStaticImage(imageSrc, imageLabel);
+        } else {
+          setDetections([]);
+          clearCanvas();
+        }
+      } else {
+        setDetections([]);
+        clearCanvas();
+      }
+    },
+    [cameraActive, stopCamera, imageSrc, imageLabel, analyzeStaticImage, clearCanvas],
+  );
+
+  const handleUpdateSettings = useCallback(
+    (patch: Partial<AppSettings>) => {
+      setSettings((prev) => {
+        const next = { ...prev, ...patch };
+        if (patch.detector === 'ssd') {
+          void ensureFaceModels(true);
+        }
+        return next;
+      });
+      if (
+        patch.detector &&
+        sourceModeRef.current === 'image' &&
+        imageSrc
+      ) {
+        void analyzeStaticImage(imageSrc, imageLabel, patch.detector);
+      }
+    },
+    [imageSrc, imageLabel, analyzeStaticImage],
+  );
+
+  // Enroll / Edit flows
+  const handleOpenNewEnroll = useCallback(() => {
+    setEditingPerson(null);
+    setEnrollInitialSamples([]);
+    setEnrollOpen(true);
+  }, []);
+
+  const handleQuickEnroll = useCallback((face: DetectedFaceItem) => {
+    setEditingPerson(null);
+    setEnrollInitialSamples([
+      {
+        id: cryptoId('sample'),
+        descriptor: face.descriptor,
+        thumbnail: face.thumbnail,
+        createdAt: new Date().toISOString(),
+        detectionScore: face.detectionScore,
+      },
+    ]);
+    setEnrollOpen(true);
+  }, []);
+
+  const handleEditPerson = useCallback((person: PersonRecord) => {
+    setEditingPerson(person);
+    setEnrollInitialSamples([]);
+    setEnrollOpen(true);
+  }, []);
+
+  const handleSavePerson = useCallback(
+    (payload: {
+      id?: string;
+      name: string;
+      role: string;
+      notes: string;
+      samples: FaceSample[];
+    }) => {
+      const now = new Date().toISOString();
+      let nextPeople: PersonRecord[];
+
+      if (payload.id) {
+        nextPeople = people.map((p) =>
+          p.id === payload.id
+            ? {
+                ...p,
+                name: payload.name,
+                role: payload.role,
+                notes: payload.notes,
+                samples: payload.samples,
+                updatedAt: now,
+              }
+            : p,
+        );
+      } else {
+        const newPerson: PersonRecord = {
+          id: cryptoId('person'),
+          name: payload.name,
+          role: payload.role,
+          notes: payload.notes,
+          samples: payload.samples,
+          createdAt: now,
+          updatedAt: now,
+        };
+        nextPeople = [newPerson, ...people];
+      }
+
+      const res = commitPeople(nextPeople);
+      if (res.ok) {
+        showToast(
+          payload.id
+            ? `پروفایل «${payload.name}» به‌روزرسانی شد.`
+            : `«${payload.name}» به بانک چهره‌ها اضافه شد.`,
+        );
+      }
+      return res;
+    },
+    [people, commitPeople, showToast],
+  );
+
+  const handleDeletePerson = useCallback(
+    (personId: string) => {
+      const target = people.find((p) => p.id === personId);
+      const next = people.filter((p) => p.id !== personId);
+      const res = commitPeople(next);
+      if (res.ok && target) {
+        showToast(`پروفایل «${target.name}» حذف شد.`);
+      }
+    },
+    [people, commitPeople, showToast],
+  );
+
+  const handleInspectPerson = useCallback((personId: string) => {
+    setHighlightedPersonId(personId);
+    setActiveView('people');
+    window.setTimeout(() => setHighlightedPersonId(null), 3000);
+  }, []);
+
+  // Load 2 real demo profiles (Sara & Ali) extracted from local studio portraits
+  const handleLoadDemoProfiles = useCallback(async () => {
+    setDemoLoading(true);
+    try {
+      await ensureFaceModels(true);
+      const saraAssets = SAMPLE_PORTRAITS.filter((s) => s.id === 'sara-1' || s.id === 'sara-2');
+      const aliAsset = SAMPLE_PORTRAITS.find((s) => s.id === 'ali-1');
+      const now = new Date().toISOString();
+      const created: PersonRecord[] = [];
+
+      const extractSamples = async (assets: SamplePortraitAsset[]): Promise<FaceSample[]> => {
+        const out: FaceSample[] = [];
+        for (const a of assets) {
+          const img = await loadImageElement(a.src);
+          const found = await detectAndRecognizeFaces(img, [], {
+            detector: 'ssd',
+            threshold: 0.5,
+          });
+          if (found.length > 0) {
+            out.push({
+              id: cryptoId('sample'),
+              descriptor: found[0].descriptor,
+              thumbnail: found[0].thumbnail,
+              createdAt: now,
+              detectionScore: found[0].detectionScore,
+            });
+          }
+        }
+        return out;
+      };
+
+      const saraSamples = await extractSamples(saraAssets);
+      if (saraSamples.length > 0) {
+        created.push({
+          id: cryptoId('person'),
+          name: 'سارا احمدی',
+          role: 'طراح محصول',
+          notes: 'پروفایل نمونه برای آزمایش تشخیص چهره',
+          samples: saraSamples,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      if (aliAsset) {
+        const aliSamples = await extractSamples([aliAsset]);
+        if (aliSamples.length > 0) {
+          created.push({
+            id: cryptoId('person'),
+            name: 'علی رضایی',
+            role: 'مهندس نرم‌افزار',
+            notes: 'پروفایل نمونه برای آزمایش تشخیص چهره',
+            samples: aliSamples,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+      }
+
+      if (created.length > 0) {
+        const res = commitPeople([...created, ...peopleRef.current]);
+        if (res.ok) {
+          showToast('پروفایل‌های نمونه سارا و علی اضافه شدند. حالا «تصویر دونفره» را امتحان کنید!');
+        }
+      }
+    } catch {
+      showToast('خطا در بارگذاری پروفایل‌های نمونه.');
+    } finally {
+      setDemoLoading(false);
+    }
+  }, [commitPeople, showToast]);
+
+  // Export & Import JSON database
+  const handleExportJson = useCallback(() => {
+    const payload = createDatabaseExport(people);
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `chehrehnegar-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast('فایل پشتیبان بانک چهره‌ها دانلود شد.');
+  }, [people, showToast]);
+
+  const handleImportJson = useCallback(
+    async (file: File) => {
+      setImportFeedback(null);
+      try {
+        const text = await file.text();
+        const parsed = parseImportedDatabase(text);
+        if (!parsed.ok) {
+          setImportFeedback({ kind: 'error', text: parsed.error || 'فایل پشتیبان نامعتبر است.' });
+          return;
+        }
+        const existingIds = new Set(people.map((p) => p.id));
+        const merged = [
+          ...parsed.people.filter((p) => !existingIds.has(p.id)),
+          ...people,
+        ];
+        const res = commitPeople(merged);
+        if (res.ok) {
+          setImportFeedback({
+            kind: 'success',
+            text: `${parsed.people.length} پروفایل با موفقیت بازیابی شد.`,
+          });
+        } else {
+          setImportFeedback({ kind: 'error', text: res.error || 'خطا در ذخیره‌سازی.' });
+        }
+      } catch {
+        setImportFeedback({ kind: 'error', text: 'خطا در خواندن فایل انتخاب‌شده.' });
+      }
+    },
+    [people, commitPeople],
+  );
+
+  // History export & clear
+  const handleExportCsv = useCallback(() => {
+    const csv = logsToCsv(logs);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `chehrehnegar-history-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+    showToast('فایل CSV تاریخچه ذخیره شد.');
+  }, [logs, showToast]);
+
+  const handleClearLogs = useCallback(() => {
+    setLogs([]);
+    logsRef.current = [];
+    saveLogs([]);
+    showToast('تاریخچه شناسایی پاکسازی شد.');
+  }, [showToast]);
+
+  const matchedCount = useMemo(
+    () => detections.filter((d) => d.match.matched).length,
+    [detections],
+  );
+
+  const hasActiveSource =
+    (sourceMode === 'webcam' && cameraActive) || (sourceMode === 'image' && Boolean(imageSrc));
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F5F6F8] text-[#111827]">
+      <TopBar
+        activeView={activeView}
+        onChangeView={setActiveView}
+        onOpenEnroll={handleOpenNewEnroll}
+        peopleCount={people.length}
+        logsCount={logs.length}
+      />
+
+      <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 py-6">
+        {/* Contextual Page Heading */}
+        <div className="mb-5 flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h1 className="text-[22px] font-bold tracking-tight text-[#111827]">
+              {activeView === 'live'
+                ? 'پایش و شناسایی چهره'
+                : activeView === 'people'
+                  ? 'بانک افراد ثبت‌شده'
+                  : 'تاریخچه شناسایی'}
+            </h1>
+            <p className="text-[13px] text-[#6B7280] mt-0.5">
+              {activeView === 'live'
+                ? 'چهره افراد را از طریق وبکم زنده یا تصویر با افراد ثبت‌شده مقایسه و شناسایی کنید.'
+                : activeView === 'people'
+                  ? 'پروفایل افراد و نمونه‌های چهره ذخیره‌شده در مرورگر را مدیریت یا پشتیبان‌گیری کنید.'
+                  : 'سوابق زمان‌بندی‌شده چهره‌های شناسایی‌شده و ناشناس را مرور و خروجی بگیرید.'}
+            </p>
+          </div>
+          {activeView === 'live' && people.length > 0 && (
+            <span className="text-[12px] text-[#4B5563] tabular-nums">
+              مقایسه با {people.length} فرد ثبت‌شده
+            </span>
+          )}
+        </div>
+
+        {/* Views */}
+        <div className={activeView === 'live' ? 'block' : 'hidden'}>
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-5 items-start">
+            <LiveStage
+              sourceMode={sourceMode}
+              onChangeSourceMode={handleChangeSourceMode}
+              modelsLoading={modelsLoading}
+              modelProgressLabel={modelProgressLabel}
+              modelProgressPercent={modelProgressPercent}
+              modelError={modelError}
+              onRetryModels={() => void initModels(settings.detector === 'ssd')}
+              cameraActive={cameraActive}
+              cameraPaused={cameraPaused}
+              cameraError={cameraError}
+              cameraDevices={cameraDevices}
+              selectedDeviceId={selectedDeviceId}
+              mirrorCamera={settings.mirrorCamera}
+              onStartCamera={() => void startCamera()}
+              onStopCamera={stopCamera}
+              onTogglePause={() => setCameraPaused((p) => !p)}
+              onToggleMirror={() =>
+                handleUpdateSettings({ mirrorCamera: !settings.mirrorCamera })
+              }
+              onSelectCamera={(devId) => {
+                setSelectedDeviceId(devId);
+                if (cameraActive) void startCamera(devId);
+              }}
+              imageSrc={imageSrc}
+              imageLabel={imageLabel}
+              imageAnalyzing={imageAnalyzing}
+              imageError={imageError}
+              onSelectImageFile={handleSelectImageFile}
+              onSelectSamplePortrait={handleSelectSamplePortrait}
+              videoRef={videoRef}
+              imageRef={imageRef}
+              canvasRef={canvasRef}
+              detectedCount={detections.length}
+              matchedCount={matchedCount}
+            />
+
+            <InspectionPanel
+              detections={detections}
+              settings={settings}
+              peopleCount={people.length}
+              hasActiveSource={hasActiveSource}
+              onUpdateSettings={handleUpdateSettings}
+              onQuickEnroll={handleQuickEnroll}
+              onInspectPerson={handleInspectPerson}
+              onLoadDemoProfiles={() => void handleLoadDemoProfiles()}
+              demoLoading={demoLoading}
+            />
+          </div>
+        </div>
+
+        {activeView === 'people' && (
+          <PeopleBank
+            people={people}
+            highlightedPersonId={highlightedPersonId}
+            onAddNew={handleOpenNewEnroll}
+            onEdit={handleEditPerson}
+            onDelete={handleDeletePerson}
+            onExportJson={handleExportJson}
+            onImportJson={(file) => void handleImportJson(file)}
+            onLoadDemoProfiles={() => void handleLoadDemoProfiles()}
+            demoLoading={demoLoading}
+            importFeedback={importFeedback}
+          />
+        )}
+
+        {activeView === 'history' && (
+          <HistoryView
+            logs={logs}
+            onExportCsv={handleExportCsv}
+            onClearLogs={handleClearLogs}
+          />
+        )}
+      </main>
+
+      <footer className="border-t border-[#E2E5EB] bg-white py-3.5 px-4 sm:px-6 mt-auto">
+        <div className="max-w-[1360px] mx-auto flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#6B7280]">
+          <span>چهره‌نگار · پردازش تصویر و شناسایی چهره به‌صورت کاملاً محلی در مرورگر</span>
+          <span>اطلاعات چهره‌ها تنها روی دستگاه شما ذخیره می‌شوند</span>
+        </div>
+      </footer>
+
+      <EnrollModal
+        open={enrollOpen}
+        editingPerson={editingPerson}
+        initialSamples={enrollInitialSamples}
+        onClose={() => setEnrollOpen(false)}
+        onSave={handleSavePerson}
+      />
+
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg bg-[#111827] text-white text-[13px] font-medium shadow-lg whitespace-nowrap max-w-[92vw] truncate"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

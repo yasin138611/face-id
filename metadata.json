@@ -1,0 +1,6 @@
+{
+  "name": "چهره‌نگار",
+  "description": "برنامه تشخیص و شناسایی چهره با وبکم و تصاویر به‌صورت کاملاً محلی و ایمن در مرورگر",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
